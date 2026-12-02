@@ -143,7 +143,7 @@ test("auth.usage 返回 balance + windows[]，窗口带 runsOutAt 与成对的 a
   assert.equal(result.plan, "Pro"); // 由公开 plans 目录按 plan_id=26 反查
   assert.equal(result.until, 1798588800 * 1000);
 
-  // sk- key 窗口：total_usage 是 0.01 美元口径，÷100 才是美元
+  // sk- key 窗口：total_usage 是美分口径（total_used × 100 ÷ quota_per_unit），÷100 才是美元
   const keyWin = result.windows.find((w) => w.name === "Key 额度");
   assert.ok(keyWin);
   assert.equal(keyWin.amount, 12.345);
@@ -200,4 +200,98 @@ test("完全没有凭据时 usage 抛错并提示登录方式", async () => {
   installFetchRouter([["https://crowllm.com/api/status", acct.status]]);
   const hooks = await plugin({}, {});
   await assert.rejects(() => hooks.auth.usage(async () => ({}), {}), /没有可用凭据/);
+});
+
+// ── 2026-12-02 实测数值（test/account.fixtures.json 的 measured 段）─────────────
+// 依据：crowllm-key-recon.md §2（活 key 实测 billing 三字段均为 100000000 占位值、
+// total_usage 67.3304 与 /api/usage/token/ 的 total_used 336652 对账一致）、
+// evidence-2026-12-02.md（会员页 Starter $25 / $0.7809 / 3% / 2027-01-02）。
+
+const measuredRoutes = [
+  ["https://crowllm.com/api/status", acct.status],
+  ["https://crowllm.com/v1/dashboard/billing/subscription", acct.measured.billingSubscription],
+  ["https://crowllm.com/v1/dashboard/billing/usage", acct.measured.billingUsage],
+  ["https://crowllm.com/api/user/self", acct.measured.userSelf],
+  ["https://crowllm.com/api/subscription/self", acct.measured.subscriptionSelf],
+  ["https://crowllm.com/api/subscription/plans", acct.measured.subscriptionPlans],
+];
+
+test("实测数据 + 会话令牌：套餐窗口 limit=25 / amount=0.780944 / used=3% / 到期 2027-01-02", async () => {
+  installFetchRouter(measuredRoutes);
+  const hooks = await plugin({}, {});
+  const result = await hooks.auth.usage(async () => ({ type: "api", key: "sk-live", sessionToken: "sess" }), {});
+
+  const plan = result.windows.find((w) => w.name === "Starter");
+  assert.ok(plan, "plan_id=24 必须由公开 plans 目录反查成 Starter");
+  assert.equal(plan.limit, 25); // 12500000 / 500000
+  assert.equal(plan.amount, 0.780944); // 390472 / 500000
+  assert.equal(Math.round(plan.used), 3); // 会员页 "Credit used 3%"
+  assert.equal(plan.runsOutAt, 1798831246 * 1000); // 2027-01-02
+  assert.equal(new Date(plan.runsOutAt).toISOString().slice(0, 10), "2027-01-01"); // UTC 日
+  assert.equal(result.plan, "Starter");
+  assert.equal(result.until, 1798831246 * 1000);
+});
+
+test("实测数据 + 只有 key：不把 100000000 通报成额度，但保留真实已用量", async () => {
+  installFetchRouter(measuredRoutes);
+  const hooks = await plugin({}, {});
+  const result = await hooks.auth.usage(async () => ({ type: "api", key: "sk-live" }), {});
+
+  // 三字段同为占位值 → 不产出 limit/amount 额度窗口
+  const keyWin = result.windows.find((w) => w.name === "Key 额度");
+  assert.equal(keyWin, undefined, "占位值不许当成额度");
+
+  // 已用量必须还在：total_usage 67.3304 ÷ 100 = $0.6733
+  const used = result.windows.find((w) => w.name === "Key 已用");
+  assert.ok(used, "没有分母时仍要给出真实已用量");
+  assert.equal(used.display, "已用 $0.67");
+  assert.match(used.display, /\$0\.67/);
+
+  // 绝不出现 $100,000,000 这类假额度
+  for (const w of result.windows) {
+    assert.notEqual(w.limit, 100000000);
+    assert.ok(!(w.limit > 1e6), `窗口 ${w.name} 的 limit=${w.limit} 是占位值`);
+    assert.ok(!/100000000|1,000,000,000/.test(w.display ?? ""));
+  }
+
+  // 没有会话令牌时明确说明套餐读不到
+  assert.ok(result.windows.some((w) => w.name === "套餐用量" && w.display === "需会话令牌"));
+  assert.equal(result.plan, undefined);
+});
+
+test("total_usage 换算率：÷100 与 /api/usage/token/ 的 total_used/quota_per_unit 一致", async () => {
+  installFetchRouter(measuredRoutes);
+  const hooks = await plugin({}, {});
+  const result = await hooks.auth.usage(async () => ({ type: "api", key: "sk-live" }), {});
+
+  const used = result.windows.find((w) => w.name === "Key 已用");
+  // 换算口径交叉验证：total_used 336652 × 100 ÷ 500000 = 67.3304 = total_usage
+  const fromToken = acct.measured.tokenUsage.data.total_used / 500000; // = 0.673304 USD
+  assert.equal(Math.round(fromToken * 1e6) / 1e6, 0.673304);
+  // 插件报的已用量必须与这条独立口径吻合（不吸附在 67.33 上）
+  assert.match(used.display, /\$0\.67/);
+  assert.ok(fromToken > 0.6 && fromToken < 0.7);
+});
+
+test("非全占位的限额仍照常当额度用", async () => {
+  installFetchRouter([
+    ["https://crowllm.com/api/status", acct.status],
+    ["https://crowllm.com/v1/dashboard/billing/subscription", {
+      object: "billing_subscription",
+      has_payment_method: true,
+      soft_limit_usd: 100000000,
+      hard_limit_usd: 100000000,
+      system_hard_limit_usd: 42.5,
+      access_until: 0,
+    }],
+    ["https://crowllm.com/v1/dashboard/billing/usage", { object: "list", total_usage: 500 }],
+  ]);
+  const hooks = await plugin({}, {});
+  const result = await hooks.auth.usage(async () => ({ type: "api", key: "sk-live" }), {});
+
+  const win = result.windows.find((w) => w.name === "Key 额度");
+  assert.ok(win, "有一个真实值时必须产出额度窗口");
+  assert.equal(win.limit, 42.5); // 占位值被排除，取真实值
+  assert.equal(win.amount, 5); // 500 / 100
+  assert.equal(win.balance, 37.5);
 });

@@ -2,7 +2,7 @@
 //
 // 两条独立链路（口径不同，不能混）：
 //   sk- key（推理用）→ /v1/dashboard/billing/subscription + /usage
-//     只能读「这一个 key 的额度条」；total_usage 是老 OpenAI 兼容「0.01 美元」口径（已 ×100）。
+//     只能读「这一个 key 的额度条」；total_usage 是老 [OI] 兼容「美分」口径（已 ×100）。
 //   会话令牌（控制台访问令牌，可选）→ /api/user/self（钱包 quota）+ /api/subscription/self（套餐）
 //     读「这个人 + 这份订阅」；套餐到期 end_time 在这里，key 查不到套餐。
 //
@@ -21,6 +21,15 @@ import {
 } from "./http.mjs";
 
 const clampPercent = (n) => Math.min(Math.max(n, 0), 100);
+const round2Text = (n) => String(Math.round(n * 100) / 100);
+
+// /v1/dashboard/billing/subscription 的三个限额字段在本站恒为 100000000：
+// 2026-12-02 用活 key 实测 soft/hard/system_hard 全是这个数（crowllm-key-recon.md §2.1）。
+// 站上最贵的套餐是 $50/月，1 亿 USD 不可能是额度，只能是占位值。
+const PLACEHOLDER_LIMIT_USD = 100000000;
+
+// 宿主 reports.mjs 只把 aside === true 当布尔用（字符串会被判 false），
+// 所以说明文字走 name/display，aside 只给布尔。
 
 async function quotaPerUnit(signal) {
   try {
@@ -51,8 +60,24 @@ async function planTitles(signal) {
   }
 }
 
-// sk- key 链路：key 自身的额度条。limit 和 used 都拿到才产出窗口，避免只给一半。
-async function keyWindow(key, signal) {
+// key 的真实额度分母。三个字段是同一占位值时必须判为「没有额度」，
+// 否则页面会把 $100,000,000 当成剩余额度的上限显示出来。
+function keyLimitUsd(sub) {
+  const present = [
+    finiteNumber(sub?.hard_limit_usd),
+    finiteNumber(sub?.soft_limit_usd),
+    finiteNumber(sub?.system_hard_limit_usd),
+  ].filter((v) => v !== undefined);
+  if (present.length === 0) return undefined;
+  if (present.length === 3 && present.every((v) => v === PLACEHOLDER_LIMIT_USD)) return undefined;
+  const usable = present.filter((v) => v !== PLACEHOLDER_LIMIT_USD);
+  return usable.length > 0 ? Math.max(...usable) : undefined;
+}
+
+// sk- key 链路：key 自身的额度条 + 已用量。
+// 有真实分母才产出 limit/amount 成对的额度窗口；没有分母就只报已用量，
+// 绝不把占位值当额度（amount 与 limit 必须成对，单给 amount 宿主看不见）。
+async function keyReadings(key, signal) {
   const headers = { authorization: `Bearer ${key}` };
   const sub = await fetchJson(`${CROWLLM_BASE}/v1/dashboard/billing/subscription`, {
     headers,
@@ -64,25 +89,48 @@ async function keyWindow(key, signal) {
     signal,
     timeoutMs: 12000,
   });
-  const limit = finiteNumber(sub?.hard_limit_usd) ?? finiteNumber(sub?.soft_limit_usd);
-  const used = finiteNumber(usage?.total_usage);
-  if (limit === undefined || used === undefined) return null;
+  const totalUsage = finiteNumber(usage?.total_usage);
+  if (totalUsage === undefined) return null;
 
-  const usedUsd = used / 100; // total_usage 已 ×100（0.01 美元口径）
-  const remaining = Math.max(limit - usedUsd, 0);
+  // total_usage 是美分口径：上游按 total_used × 100 ÷ quota_per_unit 生成。
+  // 实测对账（crowllm-key-recon.md §3.1，同一时刻取数）：total_used 336652 →
+  // 336652 × 100 ÷ 500000 = 67.3304 = total_usage 实测值；÷100 = $0.6733。
+  // 若直接当美元读，$67.33 会比套餐已用 $0.78 大 86 倍，与钱包 used_quota 也对不上。
+  const usedUsd = totalUsage / 100;
+
+  const limit = keyLimitUsd(sub);
   const keyExpiry = toMillis(sub?.access_until);
-  const window = {
-    name: "Key 额度",
-    unit: "USD",
-    limit: round6(limit),
-    amount: round6(usedUsd),
-    balance: round6(remaining),
-    used: limit > 0 ? clampPercent((usedUsd / limit) * 100) : undefined,
-    ...(keyExpiry
-      ? { runsOutAt: keyExpiry, runsOut: round6(remaining), aside: "Key 自身有效期，非套餐到期" }
-      : {}),
+
+  if (limit === undefined) {
+    return {
+      windows: [
+        {
+          name: "Key 已用",
+          unit: "USD",
+          display: `已用 $${round2Text(usedUsd)}`,
+          aside: true,
+          ...(keyExpiry ? { runsOutAt: keyExpiry } : {}),
+        },
+      ],
+      balance: undefined,
+    };
+  }
+
+  const remaining = Math.max(limit - usedUsd, 0);
+  return {
+    windows: [
+      {
+        name: "Key 额度",
+        unit: "USD",
+        limit: round6(limit),
+        amount: round6(usedUsd),
+        balance: round6(remaining),
+        used: limit > 0 ? clampPercent((usedUsd / limit) * 100) : undefined,
+        ...(keyExpiry ? { runsOutAt: keyExpiry } : {}),
+      },
+    ],
+    balance: remaining,
   };
-  return { window, balance: remaining };
 }
 
 // 会话令牌链路：钱包余额 + 活跃套餐。
@@ -151,15 +199,23 @@ async function sessionReadings(sessionToken, perUnit, signal) {
   return out;
 }
 
+function firstString(...values) {
+  for (const value of values) {
+    if (typeof value === "string" && value.length > 0) return value;
+  }
+  return "";
+}
+
 export async function accountUsage(getAuth, info, { signal } = {}) {
   const auth = typeof getAuth === "function" ? await getAuth() : (getAuth ?? {});
   // 密钥只来自用户输入（登录表单落库的凭据）或环境变量，代码里没有任何默认值。
-  const key =
-    typeof auth?.key === "string" && auth.key.length > 0 ? auth.key : process.env.CROWLLM_API_KEY || "";
-  const sessionToken =
-    typeof auth?.sessionToken === "string" && auth.sessionToken.length > 0
-      ? auth.sessionToken
-      : process.env.CROWLLM_SESSION_TOKEN || "";
+  const key = firstString(auth?.key, process.env.CROWLLM_API_KEY);
+  // 会话令牌的落库键名未实测（README 已知缺口 3），几种常见写法都认。
+  const sessionToken = firstString(
+    auth?.sessionToken,
+    auth?.session_token,
+    process.env.CROWLLM_SESSION_TOKEN,
+  );
 
   const errors = [];
   const windows = [];
@@ -170,11 +226,13 @@ export async function accountUsage(getAuth, info, { signal } = {}) {
 
   const perUnit = await quotaPerUnit(signal);
 
+  let keyRead = false;
   if (key) {
     try {
-      const r = await keyWindow(key, signal);
+      const r = await keyReadings(key, signal);
       if (r) {
-        windows.push(r.window);
+        windows.push(...r.windows);
+        keyRead = true;
         if (r.balance !== undefined) balance = r.balance;
       }
     } catch (e) {
@@ -190,6 +248,10 @@ export async function accountUsage(getAuth, info, { signal } = {}) {
     if (plan === undefined) plan = s.plan;
     if (until === undefined) until = s.until;
     if (user === undefined) user = s.user;
+  } else if (keyRead) {
+    // 套餐只能从会话令牌读；key 读到了但没有令牌时说明为什么页面上没有套餐那一段，
+    // 而不是让人以为额度就是全部。
+    windows.push({ name: "套餐用量", unit: "USD", display: "需会话令牌", aside: true });
   }
 
   if (balance === undefined) {

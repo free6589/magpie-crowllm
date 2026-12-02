@@ -71,5 +71,77 @@
       { "plan": { "id": 27, "title": "Max", "price_amount": 50, "quota_reset_period": "never" } }
     ]
   },
-  "note": "字段形状依据 new-api 快照 2026-11-28（model/subscription.go、controller/billing.go、controller/subscription.go）与 2026-12-02 匿名实测；成功响应体未用真实凭据观测过，见 README 已知缺口。"
+  "measured": {
+    "billingSubscription": {
+      "object": "billing_subscription",
+      "has_payment_method": true,
+      "soft_limit_usd": 100000000,
+      "hard_limit_usd": 100000000,
+      "system_hard_limit_usd": 100000000,
+      "access_until": 0
+    },
+    "billingUsage": {
+      "object": "list",
+      "total_usage": 67.3304
+    },
+    "tokenUsage": {
+      "code": true,
+      "message": "ok",
+      "data": {
+        "object": "token_usage",
+        "name": "agent",
+        "total_used": 336652,
+        "total_available": -336652,
+        "total_granted": 0,
+        "unlimited_quota": true,
+        "expires_at": 0
+      }
+    },
+    "subscriptionSelf": {
+      "success": true,
+      "message": "",
+      "data": {
+        "billing_preference": "subscription",
+        "subscriptions": [
+          {
+            "subscription": {
+              "id": 414,
+              "plan_id": 24,
+              "amount_total": 12500000,
+              "amount_used": 390472,
+              "start_time": 1796152846,
+              "end_time": 1798831246,
+              "status": "active",
+              "source": "order",
+              "upgrade_group": "pro",
+              "quota_reset_period": "never"
+            }
+          }
+        ],
+        "all_subscriptions": []
+      }
+    },
+    "userSelf": {
+      "success": true,
+      "message": "",
+      "data": {
+        "id": 124461,
+        "username": "free6589",
+        "quota": 4941958,
+        "used_quota": 448514,
+        "group": "pro"
+      }
+    },
+    "subscriptionPlans": {
+      "success": true,
+      "message": "",
+      "data": [
+        { "plan": { "id": 24, "title": "Starter", "price_amount": 5, "quota_reset_period": "never", "total_amount": 12500000 } },
+        { "plan": { "id": 25, "title": "Plus", "price_amount": 10, "quota_reset_period": "never", "total_amount": 25000000 } },
+        { "plan": { "id": 26, "title": "Pro", "price_amount": 25, "quota_reset_period": "never", "total_amount": 62500000 } },
+        { "plan": { "id": 27, "title": "Max", "price_amount": 50, "quota_reset_period": "never", "total_amount": 150000000 } }
+      ]
+    }
+  },
+  "note": "字段形状依据 new-api 快照 2026-11-28（model/subscription.go、controller/billing.go、controller/subscription.go）与 2026-12-02 实测；上半是构造样本，measured 段是 2026-12-02 当天真实观测到的数值（见 crowllm-key-recon.md §2、evidence-2026-12-02.md）。"
 }
