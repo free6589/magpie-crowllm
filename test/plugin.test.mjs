@@ -1,0 +1,203 @@
+// magpie-crowllm 本地测试：全程 mock fetch，不发真实网络请求。
+// 运行：npm test（node --test test/）
+//
+// 覆盖：
+//   1. 模块顶层无网络副作用（import 期间 fetch 零调用）
+//   2. 工厂返回 hooks，auth.provider 为字符串 id，provider.id 与之相同
+//   3. loader 返回 { baseURL, apiKey, headers }
+//   4. provider.models 拉 /api/pricing 并转成模型字典（含 limit/modalities/cost，价格换算口径）
+//   5. auth.usage 返回 balance + windows[]，窗口带 runsOutAt 与成对的 amount/limit
+//   6. 无凭据时 usage 抛错（宿主契约：没有读数不许静默返回空对象）
+
+import { readFileSync } from "node:fs";
+import test from "node:test";
+import assert from "node:assert/strict";
+
+const pricing = JSON.parse(readFileSync(new URL("./pricing.fixture.json", import.meta.url), "utf8"));
+const acct = JSON.parse(readFileSync(new URL("./account.fixtures.json", import.meta.url), "utf8"));
+
+let fetchCalls = [];
+const realFetch = globalThis.fetch;
+
+function installFetchRouter(routes) {
+  fetchCalls = [];
+  globalThis.fetch = async (url, init) => {
+    const u = typeof url === "string" ? url : url?.url ?? String(url);
+    fetchCalls.push({ url: u, init });
+    const entry = routes.find(([prefix]) => u.startsWith(prefix));
+    if (!entry) {
+      return new Response(JSON.stringify({ error: { message: `unexpected url: ${u}` } }), { status: 404 });
+    }
+    const payload = entry[1];
+    if (payload && typeof payload === "object" && "status" in payload) {
+      return new Response(JSON.stringify(payload.body ?? {}), {
+        status: payload.status,
+        headers: { "content-type": "application/json" },
+      });
+    }
+    return new Response(JSON.stringify(payload), {
+      status: 200,
+      headers: { "content-type": "application/json" },
+    });
+  };
+}
+
+// 顶层纯性检查：装上「碰到即炸」的 fetch 再 import，入口加载期间碰网络就失败。
+installFetchRouter([]);
+const plugin = (await import("../src/index.mjs")).default;
+assert.equal(typeof plugin, "function", "入口默认导出必须是工厂函数");
+assert.equal(fetchCalls.length, 0, "模块顶层不得发起网络请求");
+
+test("工厂返回 hooks：auth.provider 为字符串 id，provider.id 与之相同", async () => {
+  globalThis.fetch = realFetch;
+  const hooks = await plugin({}, {});
+  assert.equal(typeof hooks.auth.provider, "string");
+  assert.equal(hooks.auth.provider, "crowllm");
+  assert.match(hooks.auth.provider, /^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/);
+  assert.ok(!hooks.auth.provider.startsWith("custom-"));
+  assert.equal(hooks.provider.id, hooks.auth.provider);
+  assert.equal(hooks.provider.npm, "@ai-sdk/openai-compatible");
+  assert.equal(typeof hooks.auth.usage, "function");
+  assert.equal(typeof hooks.auth.loader, "function");
+  assert.equal(typeof hooks.provider.models, "function");
+  assert.deepEqual(
+    hooks.auth.methods.map((m) => m.type),
+    ["api", "api"],
+  );
+  assert.ok(hooks.auth.methods[0].prompts.some((p) => p.key === "key"));
+  assert.ok(hooks.auth.methods[1].prompts.some((p) => p.key === "sessionToken"));
+});
+
+test("loader 返回 { baseURL, apiKey, headers }，baseURL 指向 https://crowllm.com/v1", async () => {
+  globalThis.fetch = realFetch;
+  const hooks = await plugin({}, {});
+  const auth = { type: "api", key: "test-key" };
+  const opts = await hooks.auth.loader(async () => auth);
+  assert.equal(opts.baseURL, "https://crowllm.com/v1");
+  assert.equal(opts.apiKey, "test-key");
+  assert.equal(typeof opts.headers, "object");
+});
+
+test("provider.models 拉 /api/pricing 并转成模型字典（limit/modalities/cost）", async () => {
+  installFetchRouter([["https://crowllm.com/api/pricing", pricing]]);
+  const hooks = await plugin({}, {});
+  const models = await hooks.provider.models({}, { auth: { type: "api", key: "test-key" }, signal: undefined });
+
+  assert.equal(typeof models, "object");
+  assert.ok(!Array.isArray(models));
+  // fixture 无重复行：条数必须等于行数，不许凭空多出
+  assert.equal(Object.keys(models).length, pricing.data.length);
+  for (const m of Object.values(models)) {
+    assert.equal(typeof m, "object");
+    assert.ok(m && !Array.isArray(m));
+    assert.deepEqual(Object.keys(m.limit ?? {}), ["context", "output"]);
+    assert.ok(Array.isArray(m.modalities?.input));
+    assert.ok(Array.isArray(m.modalities?.output));
+  }
+
+  // 按 token 计价：$/1M = ratio×2（输入）、ratio×completion_ratio×2（输出）、ratio×cache_ratio×2（缓存读）
+  const ds = models["deepseek-ai/deepseek-v4.1-flash-1017"];
+  const row = pricing.data.find((r) => r.model_name === "deepseek-ai/deepseek-v4.1-flash-1017");
+  assert.equal(ds.cost.input, row.model_ratio * 2);
+  assert.equal(ds.cost.output, row.model_ratio * row.completion_ratio * 2);
+  assert.equal(ds.cost.cache_read, row.model_ratio * row.cache_ratio * 2);
+  const facts = pricing.official_pricing["deepseek-ai/deepseek-v4.1-flash-1017"].facts;
+  assert.equal(ds.limit.context, facts.context);
+  assert.equal(ds.limit.output, facts.output);
+  assert.equal(ds.reasoning, true);
+  assert.equal(ds.tool_call, true);
+  assert.deepEqual(ds.modalities.input, facts.input_modalities);
+
+  // 缺 cache_ratio 的行：不给 cache_read，也不得当 0
+  const ernie = models["ernie-5.5-flash-preview:free"];
+  assert.ok(!("cache_read" in (ernie.cost ?? {})));
+
+  // 未命中 official_pricing 的行：limit 归 0、能力归 false，不做模糊匹配
+  const glmFree = models["glm-5.3-flash:free"];
+  assert.equal(glmFree.limit.context, 0);
+  assert.equal(glmFree.reasoning, false);
+  assert.equal(glmFree.modalities.input.join(","), "text");
+
+  // 按次计价（quota_type=1）：cost 为 null，单价放 pricing.usdPerCall
+  const perCall = models["glm-4.7-flash:free"];
+  assert.equal(perCall.cost, null);
+  assert.equal(perCall.pricing.type, "per_call");
+  assert.equal(perCall.pricing.usdPerCall, 0.02);
+});
+
+test("auth.usage 返回 balance + windows[]，窗口带 runsOutAt 与成对的 amount/limit", async () => {
+  installFetchRouter([
+    ["https://crowllm.com/api/status", acct.status],
+    ["https://crowllm.com/v1/dashboard/billing/subscription", acct.billingSubscription],
+    ["https://crowllm.com/v1/dashboard/billing/usage", acct.billingUsage],
+    ["https://crowllm.com/api/user/self", acct.userSelf],
+    ["https://crowllm.com/api/subscription/self", acct.subscriptionSelf],
+    ["https://crowllm.com/api/subscription/plans", acct.subscriptionPlans],
+  ]);
+  const hooks = await plugin({}, {});
+  const result = await hooks.auth.usage(async () => ({ type: "api", key: "test-key", sessionToken: "sess" }), {});
+
+  assert.equal(typeof result.balance, "number");
+  assert.ok(Array.isArray(result.windows) && result.windows.length >= 2);
+  assert.equal(typeof result.unit, "string");
+  assert.equal(result.plan, "Pro"); // 由公开 plans 目录按 plan_id=26 反查
+  assert.equal(result.until, 1798588800 * 1000);
+
+  // sk- key 窗口：total_usage 是 0.01 美元口径，÷100 才是美元
+  const keyWin = result.windows.find((w) => w.name === "Key 额度");
+  assert.ok(keyWin);
+  assert.equal(keyWin.amount, 12.345);
+  assert.equal(keyWin.limit, 100.5);
+  assert.equal(keyWin.runsOutAt, 1893456000 * 1000);
+  assert.ok(keyWin.used >= 0 && keyWin.used <= 100);
+
+  // 套餐窗口：quota ÷ 500000 = 美元，end_time（秒）→ runsOutAt（毫秒）
+  const subWin = result.windows.find((w) => w.name === "Pro");
+  assert.ok(subWin);
+  assert.equal(subWin.amount, 30);
+  assert.equal(subWin.limit, 125);
+  assert.equal(subWin.runsOutAt, 1798588800 * 1000);
+
+  // 契约硬规则：amount 与 limit 必须成对；used 在 0-100
+  for (const w of result.windows) {
+    assert.equal(w.amount === undefined, w.limit === undefined);
+    if (w.used !== undefined) assert.ok(w.used >= 0 && w.used <= 100);
+  }
+});
+
+test("余额只来自钱包链路时（key 侧 401）仍返回读数，错误作为 warning 保留", async () => {
+  installFetchRouter([
+    ["https://crowllm.com/api/status", acct.status],
+    ["https://crowllm.com/v1/dashboard/billing/subscription", { status: 401, body: { error: { message: "Invalid token" } } }],
+    ["https://crowllm.com/v1/dashboard/billing/usage", { status: 401, body: { error: { message: "Invalid token" } } }],
+    ["https://crowllm.com/api/user/self", acct.userSelf],
+    ["https://crowllm.com/api/subscription/self", acct.subscriptionSelf],
+    ["https://crowllm.com/api/subscription/plans", acct.subscriptionPlans],
+  ]);
+  const hooks = await plugin({}, {});
+  const result = await hooks.auth.usage(async () => ({ type: "api", key: "bad-key", sessionToken: "sess" }), {});
+  assert.equal(typeof result.balance, "number");
+  assert.ok(Array.isArray(result.windows) && result.windows.length > 0);
+  assert.match(result.error ?? "", /Key 额度读数失败/);
+});
+
+test("全部上游 401（无读数）时 usage 抛错，不静默返回空壳", async () => {
+  installFetchRouter([
+    ["https://crowllm.com/api/status", acct.status],
+    ["https://crowllm.com/v1/dashboard/billing/subscription", { status: 401, body: { error: { message: "Invalid token" } } }],
+    ["https://crowllm.com/v1/dashboard/billing/usage", { status: 401, body: { error: { message: "Invalid token" } } }],
+    ["https://crowllm.com/api/user/self", { status: 401, body: { success: false, message: "AUTH_UNAUTHORIZED" } }],
+    ["https://crowllm.com/api/subscription/self", { status: 401, body: { success: false, message: "AUTH_UNAUTHORIZED" } }],
+  ]);
+  const hooks = await plugin({}, {});
+  await assert.rejects(
+    () => hooks.auth.usage(async () => ({ type: "api", key: "bad-key" }), {}),
+    /CrowLLM 余额读数失败/,
+  );
+});
+
+test("完全没有凭据时 usage 抛错并提示登录方式", async () => {
+  installFetchRouter([["https://crowllm.com/api/status", acct.status]]);
+  const hooks = await plugin({}, {});
+  await assert.rejects(() => hooks.auth.usage(async () => ({}), {}), /没有可用凭据/);
+});

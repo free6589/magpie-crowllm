@@ -1,0 +1,26 @@
+{
+  "name": "magpie-crowllm",
+  "version": "0.1.0",
+  "description": "CrowLLM provider plugin for magpie / OpenCode / agent2api: model catalog with live pricing, plus account state (balance, usage, plan expiry).",
+  "type": "module",
+  "main": "./src/index.mjs",
+  "exports": {
+    ".": "./src/index.mjs"
+  },
+  "scripts": {
+    "test": "node --test test/",
+    "pack": "npm pack"
+  },
+  "keywords": [
+    "opencode",
+    "magpie",
+    "agent2api",
+    "crowllm",
+    "provider",
+    "plugin"
+  ],
+  "license": "MIT",
+  "engines": {
+    "node": ">=18"
+  }
+}

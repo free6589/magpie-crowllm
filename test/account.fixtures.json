@@ -1,0 +1,75 @@
+{
+  "status": {
+    "success": true,
+    "message": "",
+    "data": {
+      "system_name": "CrowLLM",
+      "quota_display_type": "USD",
+      "quota_per_unit": 500000,
+      "display_in_currency": true,
+      "custom_currency_symbol": "CC",
+      "custom_currency_exchange_rate": 100,
+      "version": "main-20261201-2e0fdb8"
+    }
+  },
+  "billingSubscription": {
+    "object": "billing_subscription",
+    "has_payment_method": true,
+    "soft_limit_usd": 100.5,
+    "hard_limit_usd": 100.5,
+    "system_hard_limit_usd": 100.5,
+    "access_until": 1893456000
+  },
+  "billingUsage": {
+    "object": "list",
+    "total_usage": 1234.5
+  },
+  "userSelf": {
+    "success": true,
+    "message": "",
+    "data": {
+      "id": 1,
+      "username": "tester",
+      "display_name": "Tester",
+      "email": "tester@example.com",
+      "quota": 2500000,
+      "used_quota": 1000000,
+      "request_count": 42
+    }
+  },
+  "subscriptionSelf": {
+    "success": true,
+    "message": "",
+    "data": {
+      "billing_preference": "subscription",
+      "subscriptions": [
+        {
+          "subscription": {
+            "id": 7,
+            "user_id": 1,
+            "plan_id": 26,
+            "amount_total": 62500000,
+            "amount_used": 15000000,
+            "start_time": 1796000000,
+            "end_time": 1798588800,
+            "status": "active",
+            "next_reset_time": 0,
+            "upgrade_group": "pro",
+            "downgrade_group": "free",
+            "allow_wallet_overflow": false
+          }
+        }
+      ],
+      "all_subscriptions": []
+    }
+  },
+  "subscriptionPlans": {
+    "success": true,
+    "message": "",
+    "data": [
+      { "plan": { "id": 26, "title": "Pro", "price_amount": 25, "quota_reset_period": "never" } },
+      { "plan": { "id": 27, "title": "Max", "price_amount": 50, "quota_reset_period": "never" } }
+    ]
+  },
+  "note": "字段形状依据 new-api 快照 2026-11-28（model/subscription.go、controller/billing.go、controller/subscription.go）与 2026-12-02 匿名实测；成功响应体未用真实凭据观测过，见 README 已知缺口。"
+}

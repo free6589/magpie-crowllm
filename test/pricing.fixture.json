@@ -1,0 +1,333 @@
+{
+  "success": true,
+  "pricing_version": "a42d372ccf0b5dd13ecf71203521f9d2",
+  "group_ratio": {
+    "free": 1,
+    "pro": 1
+  },
+  "usable_group": {
+    "free": ""
+  },
+  "supported_endpoint": {
+    "openai": {
+      "path": "/v1/chat/completions",
+      "method": "POST"
+    }
+  },
+  "vendors": [
+    {
+      "id": 51,
+      "name": "Zhipu",
+      "icon": "Zhipu.Color"
+    },
+    {
+      "id": 65,
+      "name": "DeepSeek",
+      "icon": "DeepSeek.Color"
+    },
+    {
+      "id": 125,
+      "name": "Tencent",
+      "icon": "Hunyuan.Color"
+    },
+    {
+      "id": 36,
+      "name": "Baidu",
+      "icon": "Wenxin.Color"
+    },
+    {
+      "id": 115,
+      "name": "Baidu",
+      "icon": "Wenxin.Color"
+    },
+    {
+      "id": 101,
+      "name": "DeepSeek",
+      "icon": "DeepSeek.Color"
+    },
+    {
+      "id": 71,
+      "name": "Tencent",
+      "icon": "Hunyuan.Color"
+    },
+    {
+      "id": 83,
+      "name": "DeepSeek",
+      "icon": "DeepSeek.Color"
+    },
+    {
+      "id": 116,
+      "name": "DeepSeek",
+      "icon": "DeepSeek.Color"
+    },
+    {
+      "id": 105,
+      "name": "Zhipu",
+      "icon": "Zhipu.Color"
+    },
+    {
+      "id": 69,
+      "name": "Zhipu",
+      "icon": "Zhipu.Color"
+    },
+    {
+      "id": 123,
+      "name": "Zhipu",
+      "icon": "Zhipu.Color"
+    },
+    {
+      "id": 3,
+      "name": "DeepSeek",
+      "icon": "DeepSeek.Color"
+    },
+    {
+      "id": 53,
+      "name": "Tencent",
+      "icon": "Hunyuan.Color"
+    },
+    {
+      "id": 87,
+      "name": "Zhipu",
+      "icon": "Zhipu.Color"
+    },
+    {
+      "id": 89,
+      "name": "Tencent",
+      "icon": "Hunyuan.Color"
+    },
+    {
+      "id": 1,
+      "name": "Zhipu",
+      "icon": "Zhipu.Color"
+    },
+    {
+      "id": 133,
+      "name": "Baidu",
+      "icon": "Wenxin.Color"
+    },
+    {
+      "id": 134,
+      "name": "DeepSeek",
+      "icon": "DeepSeek.Color"
+    },
+    {
+      "id": 107,
+      "name": "Tencent",
+      "icon": "Hunyuan.Color"
+    },
+    {
+      "id": 45,
+      "name": "Tencent",
+      "icon": "Hunyuan.Color"
+    }
+  ],
+  "official_pricing": {
+    "deepseek-ai/deepseek-v4.1-flash-1017": {
+      "model_ratio": 0.135,
+      "completion_ratio": 3.703704,
+      "cache_ratio": 0.02,
+      "facts": {
+        "context": 1048576,
+        "output": 943718,
+        "reasoning": true,
+        "tool_call": true,
+        "structured_output": true,
+        "attachment": true,
+        "open_weights": true,
+        "input_modalities": [
+          "text",
+          "image"
+        ],
+        "knowledge": "2025-05"
+      }
+    },
+    "hy4-flash": {
+      "model_ratio": 0.035,
+      "completion_ratio": 4.014286,
+      "cache_ratio": 0.042857,
+      "facts": {
+        "context": 1048576,
+        "output": 65536,
+        "reasoning": true,
+        "tool_call": true,
+        "structured_output": true,
+        "attachment": true,
+        "open_weights": true,
+        "input_modalities": [
+          "text",
+          "image"
+        ]
+      }
+    },
+    "deepseek-v4.1-flash-1017": {
+      "model_ratio": 0.15,
+      "completion_ratio": 4,
+      "cache_ratio": 0.02,
+      "facts": {
+        "context": 1048576,
+        "output": 1048576,
+        "reasoning": true,
+        "tool_call": true,
+        "attachment": true,
+        "open_weights": true,
+        "input_modalities": [
+          "text",
+          "image"
+        ],
+        "knowledge": "2025-05"
+      }
+    }
+  },
+  "data": [
+    {
+      "model_name": "deepseek-ai/deepseek-v4.1-flash-1017",
+      "vendor_id": 101,
+      "vendor_name": "DeepSeek",
+      "vendor_icon": "DeepSeek.Color",
+      "quota_type": 0,
+      "model_ratio": 0.00075,
+      "model_price": 0,
+      "owner_by": "",
+      "completion_ratio": 4,
+      "cache_ratio": 0.02,
+      "enable_groups": [
+        "pro"
+      ],
+      "pricing_version": "5a90f2b86c08bd983a9a2e6d66c255f4eaef9c4bc934386d2b6ae84ef0ff1f1f",
+      "supported_endpoint_types": [
+        "openai"
+      ],
+      "added_at": 1796048860,
+      "request_count_24h": 48595,
+      "success_rate_24h": 90.74,
+      "avg_latency_ms_24h": 17293,
+      "measured_window_hours": 24,
+      "last_updated": 1796153850
+    },
+    {
+      "model_name": "ernie-5.5-flash-preview:free",
+      "vendor_id": 133,
+      "vendor_name": "Baidu",
+      "vendor_icon": "Wenxin.Color",
+      "quota_type": 0,
+      "model_ratio": 0.14,
+      "model_price": 0,
+      "owner_by": "",
+      "completion_ratio": 4.607142857143,
+      "enable_groups": [
+        "pro",
+        "free"
+      ],
+      "supported_endpoint_types": [
+        "openai"
+      ],
+      "added_at": 1784675206,
+      "request_count_24h": 35088,
+      "success_rate_24h": 90.71,
+      "avg_latency_ms_24h": 8181,
+      "measured_window_hours": 24,
+      "last_updated": 1796153850
+    },
+    {
+      "model_name": "glm-5.3-flash:free",
+      "vendor_id": 51,
+      "vendor_name": "Zhipu",
+      "vendor_icon": "Zhipu.Color",
+      "quota_type": 0,
+      "model_ratio": 0.075,
+      "model_price": 0,
+      "owner_by": "",
+      "completion_ratio": 3.333333333333,
+      "cache_ratio": 0.25,
+      "enable_groups": [
+        "pro",
+        "free",
+        "starter"
+      ],
+      "supported_endpoint_types": [
+        "openai"
+      ],
+      "added_at": 1789588866,
+      "request_count_24h": 10676,
+      "success_rate_24h": 18.28,
+      "avg_latency_ms_24h": 18843,
+      "measured_window_hours": 24,
+      "last_updated": 1796153850
+    },
+    {
+      "model_name": "deepseek-v4.1-flash-1017",
+      "tags": ",thinking",
+      "vendor_id": 3,
+      "vendor_name": "DeepSeek",
+      "vendor_icon": "DeepSeek.Color",
+      "quota_type": 0,
+      "model_ratio": 0.15,
+      "model_price": 0,
+      "owner_by": "",
+      "completion_ratio": 4,
+      "cache_ratio": 0.02,
+      "enable_groups": [
+        "pro"
+      ],
+      "supported_endpoint_types": [
+        "openai"
+      ],
+      "added_at": 1791462308,
+      "request_count_24h": 3202,
+      "success_rate_24h": 95.8,
+      "avg_latency_ms_24h": 17365,
+      "measured_window_hours": 24,
+      "last_updated": 1796153850
+    },
+    {
+      "model_name": "hy4-flash",
+      "tags": ",thinking",
+      "vendor_id": 53,
+      "vendor_name": "Tencent",
+      "vendor_icon": "Hunyuan.Color",
+      "quota_type": 0,
+      "model_ratio": 0.0175,
+      "model_price": 0,
+      "owner_by": "",
+      "completion_ratio": 4.014285714286,
+      "cache_ratio": 0.042857142857,
+      "enable_groups": [
+        "pro"
+      ],
+      "supported_endpoint_types": [
+        "openai"
+      ],
+      "added_at": 1791464662,
+      "request_count_24h": 1871,
+      "success_rate_24h": 98.75,
+      "avg_latency_ms_24h": 14272,
+      "measured_window_hours": 24,
+      "last_updated": 1796153850
+    },
+    {
+      "model_name": "glm-4.7-flash:free",
+      "vendor_id": 105,
+      "vendor_name": "Zhipu",
+      "vendor_icon": "Zhipu.Color",
+      "quota_type": 1,
+      "model_ratio": 0,
+      "model_price": 0.02,
+      "owner_by": "",
+      "completion_ratio": 0,
+      "enable_groups": [
+        "pro",
+        "free"
+      ],
+      "supported_endpoint_types": [
+        "openai"
+      ],
+      "added_at": 1784675206,
+      "request_count_24h": 1293,
+      "success_rate_24h": 95.82,
+      "avg_latency_ms_24h": 34614,
+      "measured_window_hours": 24,
+      "last_updated": 1796153850
+    }
+  ],
+  "note": "从 2026-12-02T+08 实测抓取 https://crowllm.com/api/pricing 的 138 行中截取 6 行代表行（按 token 计价、按次计价、缺 cache_ratio、命中/未命中 official_pricing 各态齐全），原始快照见 /home/fish/个人助理/crowllm/pricing.json"
+}
