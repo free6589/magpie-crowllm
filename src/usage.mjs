@@ -210,8 +210,13 @@ export async function accountUsage(getAuth, info, { signal } = {}) {
   const auth = typeof getAuth === "function" ? await getAuth() : (getAuth ?? {});
   // 密钥只来自用户输入（登录表单落库的凭据）或环境变量，代码里没有任何默认值。
   const key = firstString(auth?.key, process.env.CROWLLM_API_KEY);
-  // 会话令牌的落库键名未实测（README 已知缺口 3），几种常见写法都认。
+  // 会话令牌的落库位置由宿主决定，不由插件选：本插件没有声明 authorize/normalize，
+  // 网关 script/host/provider.mjs:126 会走兜底，把整个 inputs 塞进 metadata，
+  // 于是落库形状是 { type, key, metadata: { key, sessionToken } }。
+  // auth.sessionToken 那几条是给将来声明了 authorize 的自己留的退路。
   const sessionToken = firstString(
+    auth?.metadata?.sessionToken,
+    auth?.metadata?.session_token,
     auth?.sessionToken,
     auth?.session_token,
     process.env.CROWLLM_SESSION_TOKEN,

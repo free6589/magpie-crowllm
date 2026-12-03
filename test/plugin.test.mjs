@@ -295,3 +295,29 @@ test("非全占位的限额仍照常当额度用", async () => {
   assert.equal(win.amount, 5); // 500 / 100
   assert.equal(win.balance, 37.5);
 });
+
+// 网关脚本宿主的兜底分支（script/host/provider.mjs:126）会把整个 inputs 塞进 metadata：
+// 本插件没声明 authorize，所以真实落库形状是 { type, key, metadata: { key, sessionToken } }。
+// 这条用例按该形状取凭据，防止再次出现「令牌已存但插件读不到」。
+test("auth.usage 从网关实际落库的 metadata.sessionToken 读会话令牌", async () => {
+  installFetchRouter([
+    ["https://crowllm.com/api/status", acct.status],
+    ["https://crowllm.com/v1/dashboard/billing/subscription", acct.billingSubscription],
+    ["https://crowllm.com/v1/dashboard/billing/usage", acct.billingUsage],
+    ["https://crowllm.com/api/user/self", acct.userSelf],
+    ["https://crowllm.com/api/subscription/self", acct.subscriptionSelf],
+    ["https://crowllm.com/api/subscription/plans", acct.subscriptionPlans],
+  ]);
+  const hooks = await plugin({}, {});
+  const gatewaySecret = {
+    type: "api",
+    key: "test-key",
+    metadata: { key: "test-key", sessionToken: "sess" },
+  };
+  const result = await hooks.auth.usage(async () => gatewaySecret, {});
+
+  // 令牌读到了 → 钱包与套餐两条链路都会执行，套餐名从 plans 目录反查出来
+  assert.equal(result.plan, "Pro");
+  assert.equal(result.until, 1798588800 * 1000);
+  assert.ok(result.windows.some((w) => w.name === "Pro"), "套餐窗口必须出现");
+});
