@@ -45,11 +45,22 @@ npm pack        # 生成 magpie-crowllm-0.1.0.tgz
 | 方式 | 表单 | 能查什么 |
 |---|---|---|
 | **API Key** | 一个 `sk-…` 密码框 | 这个 key 的额度条（剩余/已用/有效期） |
-| **API Key + 会话令牌** | 在 API Key 之外多一个可选「控制台会话令牌」密码框 | 钱包余额 + 套餐名/套餐到期/套餐用量 |
+| **API Key + 会话令牌** | 在 API Key 之外多两个可选密码框：「控制台会话令牌」与「new_api_refresh」 | 钱包余额 + 套餐名/套餐到期/套餐用量 |
 
 - 推理请求只用 API Key（`loader` 返回 `baseURL: https://crowllm.com/v1` + `apiKey`）。
 - 会话令牌是控制台的访问令牌（个人设置里生成），只用于余额/套餐读数；**key 查不到套餐**，套餐余额、到期日必须走会话令牌。
-- 也可以用环境变量兜底：`CROWLLM_API_KEY` / `CROWLLM_SESSION_TOKEN`。注意 agent2api 的脚本宿主固定 `env=false`，在网关里读不到环境变量，网关场景只能走表单。代码里没有任何默认密钥。
+- 也可以用环境变量兜底：`CROWLLM_API_KEY` / `CROWLLM_SESSION_TOKEN` / `CROWLLM_REFRESH_TOKEN`。注意 agent2api 的脚本宿主固定 `env=false`，在网关里读不到环境变量，网关场景只能走表单。代码里没有任何默认密钥。
+
+## 会话续期
+
+控制台 access token 只有 15 分钟（new-api `AccessTokenTTL`），套餐读数又在 `/api/user/self` 后面。所以插件自己管续期，不只依赖手填令牌：
+
+- **输入**：`new_api_refresh`（浏览器 DevTools 里 `new_api_refresh` 那条 cookie 的值，形状 `<sid>.<secret>`；整条 Cookie 头一起贴也行，`cf_clearance` 会原样带上）。
+- **换法**：`POST /api/user/auth/refresh`，带 `Cookie: new_api_refresh=…` 与 `X-Auth-Session: <sid>`，读 `data.access_token` 与 `data.access_expires_at`。
+- **轮转**：响应里的 `Set-Cookie: new_api_refresh=<新值>` 就是下一个值。服务端一次一换，旧值再用会被判重放并吊销整条会话，所以：同一值并发只花一次（进程内单飞），换到的结果在服务端 30s 重放窗口内复用不再重发。
+- **时机**：`access` 缺失、或 `exp` 落在 5 分钟内、或读数被 401 打回时换一次；`exp` 还宽裕时不碰 —— 轮转是一次的，能不用就不用。
+- **落库**：换到的新值走宿主 `client.auth.set` 写回账号（网关 `script/host/accounts.mjs:68/107` → `store.update`，带指纹比较并交换），形状与登录时一致（`metadata.sessionToken` / `metadata.refreshValue` / `metadata.sessionExpires`）；宿主 `refresh()` 合并出来的 oauth 形状（顶层 `access` / `refresh` / `expires`）也就地更新，不让旧 `access` 被「顶层优先」读回来。宿主没给 `client` 时退回 `auth.refresh` 返回增量凭据由宿主自己合并。
+- **吊销**：`AUTH_SESSION_REVOKED` 时用量窗口给一行「已吊销：请重新登录 CrowLLM 并更新 new_api_refresh」，不降级成「需会话令牌」——那是「没填」，这是「已经失效」。
 
 ## 价格换算口径
 
@@ -96,6 +107,7 @@ npm test       # node --test test/
 - `test/pricing.fixture.json`：从 2026-12-02 匿名实测的 `/api/pricing`（138 行）里截取 6 行代表行——按 token 计价、按次计价、缺 `cache_ratio`、命中/未命中 `official_pricing` 各态齐全。
 - `test/account.fixtures.json`：按 new-api 快照（2026-11-28）字段形状构造的 billing / subscription / user 响应。
 - 覆盖：顶层零网络副作用、hooks 形状、loader 返回值、价格换算逐项断言、usage 的 balance/windows/runsOutAt/amount-limit 断言、401 与无凭据的错误路径。
+- `test/refresh.test.mjs`：会话续期专项（mock `Set-Cookie` 轮转）：请求形状、轮转值解析、写回账号、并发单飞、重放窗口、临近过期自动换、401 后强制续期重试、`AUTH_SESSION_REVOKED` 文案、宿主 `refresh()` merge 契约。全程 mock，不含任何真实令牌。
 
 ## 已知缺口与未验证项
 

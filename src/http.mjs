@@ -49,6 +49,10 @@ export async function fetchJson(url, { headers, signal, timeoutMs = 15000 } = {}
       const detail = body?.error?.message ?? body?.message ?? text.slice(0, 200);
       const err = new Error(`HTTP ${res.status} ${url}：${detail}`);
       err.status = res.status;
+      // new-api 的失败码在 body.code 里（如 AUTH_SESSION_REVOKED），
+      // 调用方要靠它区分「需要重新登录」和「换个时间重试」。
+      if (typeof body?.code === "string") err.code = body.code;
+      err.body = body;
       throw err;
     }
     if (body === undefined) {

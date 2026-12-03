@@ -3,6 +3,8 @@
 
 import { CROWLLM_API_BASE, CROWLLM_BASE, fetchJson } from "./http.mjs";
 import { modelsFromPricing } from "./pricing.mjs";
+import { REFRESH_LEAD_MS } from "./refresh.mjs";
+import { ensureSession } from "./session.mjs";
 import { accountUsage } from "./usage.mjs";
 
 // provider id 规则：^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$，不得以 custom- 开头。
@@ -18,13 +20,37 @@ const ICON =
       `</svg>`,
   );
 
+const REFRESH_PROMPT = {
+  key: "refreshValue",
+  type: "password",
+  label: "new_api_refresh（可选，用于自动续期会话）",
+  secret: true,
+  optional: true,
+};
+
 export default async function magpieCrowllmPlugin(input, options = {}) {
+  const client = input?.client;
+
+  // 登录时先换一次：用户贴了 new_api_refresh 就直接拿到可用的 access token，
+  // 不用等到第一次读用量。换失败不影响保存 —— 值还在，下次读用量时会再试。
+  const exchange = async (inputs, { signal } = {}) => {
+    const refreshValue = typeof inputs?.refreshValue === "string" ? inputs.refreshValue.trim() : "";
+    if (!refreshValue) return undefined;
+    const next = await ensureSession(
+      { type: "api", key: inputs.key, metadata: { refreshValue } },
+      { providerId: PROVIDER_ID, signal, retryDelayMs: 0, refreshOptions: { signal } },
+    );
+    return next.access ? next : undefined;
+  };
+
   return {
     auth: {
       provider: PROVIDER_ID,
       icon: ICON,
-      // api key 不会自动轮换，关闭续期巡检（capabilities.refresh=false）
-      keepAlive: false,
+      // 会轮转换新值，允许宿主参与续期巡检；api 型账号宿主不会主动调 refresh()，
+      // 真正兜底的是 usage() 里的 ensureSession（见 README「会话续期」）。
+      keepAlive: true,
+      refreshLead: REFRESH_LEAD_MS,
       methods: [
         {
           type: "api",
@@ -43,7 +69,20 @@ export default async function magpieCrowllmPlugin(input, options = {}) {
               secret: true,
               optional: true,
             },
+            REFRESH_PROMPT,
           ],
+          // 有 authorize 时宿主会用它生成落库凭据（provider.mjs:126），
+          // 于是 metadata 里一次性带齐 key / refreshValue / sessionToken。
+          async authorize(inputs, { signal } = {}) {
+            const metadata = { key: inputs.key };
+            if (inputs.sessionToken) metadata.sessionToken = inputs.sessionToken;
+            if (inputs.refreshValue) metadata.refreshValue = inputs.refreshValue;
+            const session = await exchange(inputs, { signal });
+            if (session?.access) metadata.sessionToken = session.access;
+            if (session?.refresh) metadata.refreshValue = session.refresh;
+            if (session?.expires) metadata.sessionExpires = session.expires;
+            return { type: "success", key: inputs.key, metadata };
+          },
         },
       ],
       // loader 返回值与 config.options 合并成每次请求的 options（契约 §3.1）
@@ -55,8 +94,38 @@ export default async function magpieCrowllmPlugin(input, options = {}) {
           headers: {},
         };
       },
+      // 宿主驱动的续期（refresh() 只在 oauth 型账号上调用；api 型账号走 usage 里的自愈）。
+      // 返回增量凭据，由宿主 merge 后重新落库（accounts.mjs:99-100）。
+      async refresh(auth, { signal } = {}) {
+        const ensured = await ensureSession(auth, {
+          client,
+          providerId: PROVIDER_ID,
+          signal,
+          force: true,
+          retryDelayMs: 0,
+          refreshOptions: { signal },
+        });
+        if (ensured.revoked) {
+          throw Object.assign(
+            new Error("CrowLLM 会话已吊销：请重新登录并更新 new_api_refresh"),
+            { signIn: "expired" },
+          );
+        }
+        if (!ensured.access) throw new Error(ensured.error ?? "CrowLLM 会话续期失败");
+        // 已经把轮转后的值写回账号了（ensureSession 内部走 client.auth.set）；
+        // 这里返回增量，供不支持 client 的宿主自己合并。
+        return {
+          access: ensured.access,
+          ...(ensured.refresh ? { refresh: ensured.refresh } : {}),
+          ...(ensured.expires ? { expires: ensured.expires } : {}),
+        };
+      },
       async usage(getAuth, info) {
-        return accountUsage(getAuth, info, { signal: info?.signal });
+        return accountUsage(getAuth, info, {
+          signal: info?.signal,
+          client,
+          providerId: PROVIDER_ID,
+        });
       },
     },
     provider: {

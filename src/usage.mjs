@@ -9,6 +9,10 @@
 // 返回宿主 auth.usage 契约要求的形状：balance 数字 + windows[]；
 // 套餐到期必须写进 windows[].runsOutAt（宿主前端读 plan+until 生成的
 // subscription.expiresAt 是哑的，字段错位见 README）。
+//
+// 会话续期：控制台 access token 只有 15 分钟（服务端 AccessTokenTTL），所以这里在读之前
+// 先过一遍 ensureSession —— 临近过期就用 new_api_refresh 换新的，并把轮转出来的新值写回账号。
+// 换不到且是「已吊销」时，窗口给出明确文案而不是静默降级成「需会话令牌」。
 
 import {
   CROWLLM_BASE,
@@ -19,9 +23,14 @@ import {
   toMillis,
   unwrapEnvelope,
 } from "./http.mjs";
+import { ensureSession, readSession } from "./session.mjs";
 
 const clampPercent = (n) => Math.min(Math.max(n, 0), 100);
 const round2Text = (n) => String(Math.round(n * 100) / 100);
+
+// 会话被吊销（服务端 AUTH_SESSION_REVOKED）时的窗口文案。不能静默降级成
+// 「需会话令牌」，那会让人以为只是没填令牌，而实际是令牌已经死了。
+const REVOKED_TEXT = "已吊销：请重新登录 CrowLLM 并更新 new_api_refresh";
 
 // /v1/dashboard/billing/subscription 的三个限额字段在本站恒为 100000000：
 // 2026-12-02 用活 key 实测 soft/hard/system_hard 全是这个数（crowllm-key-recon.md §2.1）。
@@ -134,9 +143,33 @@ async function keyReadings(key, signal) {
 }
 
 // 会话令牌链路：钱包余额 + 活跃套餐。
+// 失败分两类：鉴权失败（401/403 或 AUTH_* 码）交给调用方去续期重试；
+// 其余（超时、5xx、形状不对）只当作这一条读数缺失。
+const AUTH_CODES = new Set([
+  "AUTH_UNAUTHORIZED",
+  "AUTH_TOKEN_EXPIRED",
+  "AUTH_SESSION_REVOKED",
+  "AUTH_SESSION_REQUIRED",
+  "AUTH_SESSION_MISMATCH",
+]);
+
+function isAuthFailure(e) {
+  if (e?.status === 401 || e?.status === 403) return true;
+  return typeof e?.code === "string" && AUTH_CODES.has(e.code);
+}
+
 async function sessionReadings(sessionToken, perUnit, signal) {
   const headers = { authorization: `Bearer ${sessionToken}` };
-  const out = { windows: [], balance: undefined, user: undefined, plan: undefined, until: undefined, errors: [] };
+  const out = {
+    windows: [],
+    balance: undefined,
+    user: undefined,
+    plan: undefined,
+    until: undefined,
+    errors: [],
+    authError: undefined,
+    revoked: false,
+  };
 
   try {
     const self = unwrapEnvelope(
@@ -155,6 +188,8 @@ async function sessionReadings(sessionToken, perUnit, signal) {
     }
   } catch (e) {
     out.errors.push(`钱包读数失败：${e.message}`);
+    if (isAuthFailure(e)) out.authError = e;
+    if (e?.code === "AUTH_SESSION_REVOKED") out.revoked = true;
   }
 
   try {
@@ -194,6 +229,8 @@ async function sessionReadings(sessionToken, perUnit, signal) {
     }
   } catch (e) {
     out.errors.push(`套餐读数失败：${e.message}`);
+    if (isAuthFailure(e)) out.authError ??= e;
+    if (e?.code === "AUTH_SESSION_REVOKED") out.revoked = true;
   }
 
   return out;
@@ -206,21 +243,35 @@ function firstString(...values) {
   return "";
 }
 
-export async function accountUsage(getAuth, info, { signal } = {}) {
+export async function accountUsage(getAuth, info, { signal, client, providerId, now, retryDelayMs } = {}) {
   const auth = typeof getAuth === "function" ? await getAuth() : (getAuth ?? {});
   // 密钥只来自用户输入（登录表单落库的凭据）或环境变量，代码里没有任何默认值。
   const key = firstString(auth?.key, process.env.CROWLLM_API_KEY);
-  // 会话令牌的落库位置由宿主决定，不由插件选：本插件没有声明 authorize/normalize，
-  // 网关 script/host/provider.mjs:126 会走兜底，把整个 inputs 塞进 metadata，
-  // 于是落库形状是 { type, key, metadata: { key, sessionToken } }。
-  // auth.sessionToken 那几条是给将来声明了 authorize 的自己留的退路。
-  const sessionToken = firstString(
-    auth?.metadata?.sessionToken,
-    auth?.metadata?.session_token,
-    auth?.sessionToken,
-    auth?.session_token,
-    process.env.CROWLLM_SESSION_TOKEN,
-  );
+
+  // 会话凭据的落库位置由宿主决定，不由插件选：没写 authorize 的登录方式走
+  // 网关 script/host/provider.mjs:126 的兜底（整个 inputs 塞进 metadata）；
+  // 「API Key + 会话令牌」那条自己写了 authorize，metadata 形状由插件定。
+  // 两种形状（顶层字段 / metadata）readSession 都认。
+  let session = readSession(auth);
+  let secret = auth;
+  let sessionNote;
+  let revoked = false;
+
+  if (session.refresh) {
+    // 只在 access 缺失或临近过期时才花掉 refresh 值：轮转是一次性的，能不用就不浪费。
+    const ensured = await ensureSession(secret, {
+      client,
+      providerId,
+      signal,
+      now,
+      retryDelayMs,
+      refreshOptions: { signal },
+    });
+    if (ensured.access) session = { ...session, access: ensured.access };
+    if (ensured.secret) secret = ensured.secret;
+    if (ensured.revoked) revoked = true;
+    if (ensured.error) sessionNote = ensured.error;
+  }
 
   const errors = [];
   const windows = [];
@@ -245,8 +296,29 @@ export async function accountUsage(getAuth, info, { signal } = {}) {
     }
   }
 
-  if (sessionToken) {
-    const s = await sessionReadings(sessionToken, perUnit, signal);
+  if (session.access) {
+    let s = await sessionReadings(session.access, perUnit, signal);
+    // 手上这枚 access 被判 401：强制续期一次再读。会话已被吊销时不再换第二次
+    // ——那个值已经花掉了，再送一次只会把吊销确认成重放。
+    if (s.authError && session.refresh && !revoked && !s.revoked) {
+      const forced = await ensureSession(secret, {
+        client,
+        providerId,
+        signal,
+        now,
+        retryDelayMs,
+        force: true,
+        refreshOptions: { signal },
+      });
+      if (forced.revoked) revoked = true;
+      if (forced.error) sessionNote = forced.error;
+      if (forced.secret) secret = forced.secret;
+      if (forced.access && forced.access !== session.access) {
+        session = { ...session, access: forced.access };
+        s = await sessionReadings(session.access, perUnit, signal);
+      }
+    }
+    if (s.revoked) revoked = true;
     windows.push(...s.windows);
     errors.push(...s.errors);
     if (balance === undefined && s.balance !== undefined) balance = s.balance;
@@ -259,6 +331,13 @@ export async function accountUsage(getAuth, info, { signal } = {}) {
     windows.push({ name: "套餐用量", unit: "USD", display: "需会话令牌", aside: true });
   }
 
+  if (revoked) {
+    // 吊销不能降级成「需会话令牌」：那是「没填」，这是「已经失效」，处置完全不同。
+    windows.push({ name: "会话令牌", display: REVOKED_TEXT, aside: true });
+    if (sessionNote === undefined) sessionNote = REVOKED_TEXT;
+  }
+  if (sessionNote) errors.push(sessionNote);
+
   if (balance === undefined) {
     balance = windows.find((w) => typeof w.balance === "number")?.balance;
   }
@@ -267,7 +346,7 @@ export async function accountUsage(getAuth, info, { signal } = {}) {
     const why =
       errors.length > 0
         ? errors.join("；")
-        : key || sessionToken
+        : key || session.access
           ? "上游未返回任何读数"
           : "没有可用凭据：请用「API Key」或「API Key + 会话令牌」登录方式添加账号";
     throw new Error(`CrowLLM 余额读数失败：${why}`);
