@@ -130,8 +130,11 @@ function toMillis(value) {
   return n < 1e12 ? Math.round(n * 1000) : Math.round(n);
 }
 
+// 与用户实际使用的浏览器一致（Zen 1.25b 报的是 Firefox 161 UA）。上游会话行把
+// user_agent 记在 refresh 时的指纹里，换一个 UA 会与登录态不一致。
 const DEFAULT_UA =
-  "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/141.0.0.0 Safari/537.36";
+  process.env.CROWLLM_REFRESH_UA ||
+  "Mozilla/5.0 (X11; Linux x86_64; rv:161.0) Gecko/20100101 Firefox/161.0";
 
 /**
  * 用一份 refresh 值换 access token。
