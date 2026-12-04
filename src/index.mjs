@@ -130,6 +130,7 @@ export default async function magpieCrowllmPlugin(input, options = {}) {
     },
     provider: {
       id: PROVIDER_ID, // 必须与 auth.provider 相同，宿主才把这块当声明用
+      name: "crowllm", // 网关显示的 provider / 插件名（缺省会退化成包名 magpie-crowllm）
       npm: "@ai-sdk/openai-compatible", // chat completions 协议
       api: CROWLLM_API_BASE,
       async models(info, { signal } = {}) {
