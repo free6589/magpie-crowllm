@@ -85,7 +85,12 @@ export function withSession(auth, next) {
 async function persist(client, providerId, secret) {
   if (!client?.auth?.set) return { saved: false, reason: "宿主未提供 client.auth.set" };
   try {
-    await client.auth.set({ path: { id: providerId }, body: secret });
+    const result = await client.auth.set({ path: { id: providerId }, body: secret });
+    // client.auth.set 底层是比较并交换；更新冲突可能通过 updated:false 返回，
+    // 而不是 reject。不能把这种结果当成凭据已经成功落库。
+    if (result?.updated === false || result?.success === false) {
+      return { saved: false, reason: "宿主拒绝写入（账号凭据更新冲突或操作失败）" };
+    }
     return { saved: true };
   } catch (e) {
     return { saved: false, reason: e?.message ?? String(e) };
@@ -154,11 +159,15 @@ export async function ensureSession(auth, options = {}) {
       };
       const secret = withSession(auth, next);
       const saved = await persist(client, providerId, secret);
+      const persistenceError = saved.saved
+        ? undefined
+        : `续期成功，但新的会话凭据未能确认写回账号（${saved.reason}）；下一次请求可能仍读取旧凭据`;
       return {
         ...next,
         secret,
         rotated: result.rotated === true,
         persisted: saved,
+        ...(persistenceError ? { error: persistenceError } : {}),
       };
     } catch (e) {
       if (signal?.aborted) throw signal.reason ?? e;
