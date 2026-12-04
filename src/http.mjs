@@ -9,7 +9,12 @@ export const CROWLLM_API_BASE = `${CROWLLM_BASE}/v1`;
 export const QUOTA_PER_UNIT_FALLBACK = 500000;
 
 export function finiteNumber(value) {
-  const n = typeof value === "string" ? Number(value) : value;
+  let n = value;
+  if (typeof value === "string") {
+    const trimmed = value.trim();
+    if (!trimmed) return undefined;
+    n = Number(trimmed);
+  }
   return typeof n === "number" && Number.isFinite(n) ? n : undefined;
 }
 
@@ -69,7 +74,11 @@ export async function fetchJson(url, { headers, signal, timeoutMs = 15000 } = {}
 export function unwrapEnvelope(body, url) {
   if (body && typeof body === "object" && "success" in body) {
     if (body.success === false) {
-      throw new Error(`${url}：${body.message || "上游返回 success=false"}`);
+      const err = new Error(`${url}：${body.message || "上游返回 success=false"}`);
+      // HTTP 200 的业务错误同样携带认证/会话错误码。保留 code，供 usage
+      // 区分过期、吊销和普通业务失败；否则调用方无法触发续期。
+      if (typeof body.code === "string") err.code = body.code;
+      throw err;
     }
     return body.data;
   }
