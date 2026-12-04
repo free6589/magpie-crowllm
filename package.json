@@ -1,5 +1,6 @@
 {
   "name": "magpie-crowllm",
+  "displayName": "crowllm",
   "version": "0.1.0",
   "description": "CrowLLM provider plugin for magpie / OpenCode / agent2api: model catalog with live pricing, plus account state (balance, usage, plan expiry).",
   "type": "module",
