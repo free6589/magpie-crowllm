@@ -28,6 +28,10 @@ import { ensureSession, readSession } from "./session.mjs";
 const clampPercent = (n) => Math.min(Math.max(n, 0), 100);
 const round2Text = (n) => String(Math.round(n * 100) / 100);
 
+function rethrowIfAborted(signal, error) {
+  if (signal?.aborted) throw signal.reason ?? error;
+}
+
 // 会话被吊销（服务端 AUTH_SESSION_REVOKED）时的窗口文案。不能静默降级成
 // 「需会话令牌」，那会让人以为只是没填令牌，而实际是令牌已经死了。
 const REVOKED_TEXT = "已吊销：请重新登录 CrowLLM 并更新 new_api_refresh";
@@ -45,7 +49,8 @@ async function quotaPerUnit(signal) {
     const status = await fetchJson(`${CROWLLM_BASE}/api/status`, { signal, timeoutMs: 10000 });
     const value = finiteNumber(status?.data?.quota_per_unit);
     if (value !== undefined && value > 0) return value;
-  } catch {
+  } catch (e) {
+    rethrowIfAborted(signal, e);
     // 公开端点，拿不到就用实测默认值，不让整次读数失败
   }
   return QUOTA_PER_UNIT_FALLBACK;
@@ -64,7 +69,8 @@ async function planTitles(signal) {
       if (id !== undefined && typeof plan?.title === "string") map.set(id, plan.title);
     }
     return map;
-  } catch {
+  } catch (e) {
+    rethrowIfAborted(signal, e);
     return new Map();
   }
 }
@@ -187,6 +193,7 @@ async function sessionReadings(sessionToken, perUnit, signal) {
       if (name) out.user = name;
     }
   } catch (e) {
+    rethrowIfAborted(signal, e);
     out.errors.push(`钱包读数失败：${e.message}`);
     if (isAuthFailure(e)) out.authError = e;
     if (e?.code === "AUTH_SESSION_REVOKED") out.revoked = true;
@@ -228,6 +235,7 @@ async function sessionReadings(sessionToken, perUnit, signal) {
       if (out.until === undefined && end) out.until = end;
     }
   } catch (e) {
+    rethrowIfAborted(signal, e);
     out.errors.push(`套餐读数失败：${e.message}`);
     if (isAuthFailure(e)) out.authError ??= e;
     if (e?.code === "AUTH_SESSION_REVOKED") out.revoked = true;
@@ -276,6 +284,7 @@ export async function accountUsage(getAuth, info, { signal, client, providerId, 
   const errors = [];
   const windows = [];
   let balance;
+  let keyBalance;
   let plan;
   let until;
   let user;
@@ -289,9 +298,10 @@ export async function accountUsage(getAuth, info, { signal, client, providerId, 
       if (r) {
         windows.push(...r.windows);
         keyRead = true;
-        if (r.balance !== undefined) balance = r.balance;
+        if (r.balance !== undefined) keyBalance = r.balance;
       }
     } catch (e) {
+      rethrowIfAborted(signal, e);
       errors.push(`Key 额度读数失败：${e.message}`);
     }
   }
@@ -321,7 +331,8 @@ export async function accountUsage(getAuth, info, { signal, client, providerId, 
     if (s.revoked) revoked = true;
     windows.push(...s.windows);
     errors.push(...s.errors);
-    if (balance === undefined && s.balance !== undefined) balance = s.balance;
+    // 有会话令牌时，顶层 balance 表示用户钱包；Key 自身额度保留在独立窗口。
+    if (s.balance !== undefined) balance = s.balance;
     if (plan === undefined) plan = s.plan;
     if (until === undefined) until = s.until;
     if (user === undefined) user = s.user;
@@ -337,6 +348,9 @@ export async function accountUsage(getAuth, info, { signal, client, providerId, 
     if (sessionNote === undefined) sessionNote = REVOKED_TEXT;
   }
   if (sessionNote) errors.push(sessionNote);
+
+  // 只有会话钱包不可用时，才用 Key 额度余额填补顶层 balance。
+  if (balance === undefined) balance = keyBalance;
 
   if (balance === undefined) {
     balance = windows.find((w) => typeof w.balance === "number")?.balance;
