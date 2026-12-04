@@ -71,10 +71,11 @@ export function modelsFromPricing(pricing) {
     lastSeen.set(name, updated);
 
     const facts = factsFor(pricing, name);
-    // quota_type 0 = 按 token 计价；1 = 按次计价（model_price 是每次调用的美元价，
-    // 无法等价成 $/1M token，cost 置 null，单价放 pricing.usdPerCall）
-    const perCall = row.quota_type !== 0;
-    const perCallPrice = nonNegativeNumber(row.model_price);
+    // 只接受协议明确支持的 quota_type。未知值不能错误归类成按次计价。
+    const quotaType = finiteNumber(row.quota_type);
+    const perCall = quotaType === 1;
+    const perToken = quotaType === 0;
+    const perCallPrice = perCall ? nonNegativeNumber(row.model_price) : undefined;
 
     models[name] = {
       id: name,
@@ -86,21 +87,23 @@ export function modelsFromPricing(pricing) {
       tool_call: facts?.tool_call === true,
       structured_output: facts?.structured_output === true,
       limit: {
-        context: finiteNumber(facts?.context) ?? 0,
-        output: finiteNumber(facts?.output) ?? 0,
+        context: nonNegativeNumber(facts?.context) ?? 0,
+        output: nonNegativeNumber(facts?.output) ?? 0,
       },
       modalities: {
         input: inputModalities(facts),
         output: ["text"],
       },
-      cost: perCall ? null : perTokenCost(row),
+      cost: perToken ? perTokenCost(row) : null,
       pricing: perCall
         ? {
             type: "per_call",
             groupRatio: GROUP_RATIO,
             ...(perCallPrice !== undefined ? { usdPerCall: perCallPrice } : {}),
           }
-        : { type: "per_token", groupRatio: GROUP_RATIO },
+        : perToken
+          ? { type: "per_token", groupRatio: GROUP_RATIO }
+          : { type: "unknown", groupRatio: GROUP_RATIO },
     };
   }
   return models;
