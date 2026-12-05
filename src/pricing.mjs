@@ -13,6 +13,11 @@ import { finiteNumber, round6 } from "./http.mjs";
 const USD_PER_M_PER_RATIO = 2;
 const GROUP_RATIO = 1;
 
+function nonNegativeNumber(value) {
+  const number = finiteNumber(value);
+  return number !== undefined && number >= 0 ? number : undefined;
+}
+
 function factsFor(pricing, name) {
   const entry = pricing?.official_pricing?.[name];
   return entry && typeof entry === "object" ? (entry.facts ?? null) : null;
@@ -26,15 +31,24 @@ function inputModalities(facts) {
 }
 
 function perTokenCost(row) {
-  const ratio = finiteNumber(row.model_ratio);
+  const ratio = nonNegativeNumber(row.model_ratio);
   if (ratio === undefined) return null;
-  // completion_ratio 缺失按 1（输出与输入同价），见 README 已知缺口
-  const completion = finiteNumber(row.completion_ratio) ?? 1;
+
+  // completion_ratio 缺失按 1（输出与输入同价），但显式给出的非法/负值不能伪装成默认价格。
+  const completion =
+    row.completion_ratio === undefined || row.completion_ratio === null
+      ? 1
+      : nonNegativeNumber(row.completion_ratio);
+  if (completion === undefined) return null;
+
   const cost = {
     input: round6(ratio * USD_PER_M_PER_RATIO * GROUP_RATIO),
     output: round6(ratio * completion * USD_PER_M_PER_RATIO * GROUP_RATIO),
   };
-  const cache = finiteNumber(row.cache_ratio);
+  const cache =
+    row.cache_ratio === undefined || row.cache_ratio === null
+      ? undefined
+      : nonNegativeNumber(row.cache_ratio);
   if (cache !== undefined) {
     cost.cache_read = round6(ratio * cache * USD_PER_M_PER_RATIO * GROUP_RATIO);
   }
@@ -57,9 +71,11 @@ export function modelsFromPricing(pricing) {
     lastSeen.set(name, updated);
 
     const facts = factsFor(pricing, name);
-    // quota_type 0 = 按 token 计价；1 = 按次计价（model_price 是每次调用的美元价，
-    // 无法等价成 $/1M token，cost 置 null，单价放 pricing.usdPerCall）
-    const perCall = row.quota_type !== 0;
+    // 只接受协议明确支持的 quota_type。未知值不能错误归类成按次计价。
+    const quotaType = finiteNumber(row.quota_type);
+    const perCall = quotaType === 1;
+    const perToken = quotaType === 0;
+    const perCallPrice = perCall ? nonNegativeNumber(row.model_price) : undefined;
 
     models[name] = {
       id: name,
@@ -71,23 +87,23 @@ export function modelsFromPricing(pricing) {
       tool_call: facts?.tool_call === true,
       structured_output: facts?.structured_output === true,
       limit: {
-        context: finiteNumber(facts?.context) ?? 0,
-        output: finiteNumber(facts?.output) ?? 0,
+        context: nonNegativeNumber(facts?.context) ?? 0,
+        output: nonNegativeNumber(facts?.output) ?? 0,
       },
       modalities: {
         input: inputModalities(facts),
         output: ["text"],
       },
-      cost: perCall ? null : perTokenCost(row),
+      cost: perToken ? perTokenCost(row) : null,
       pricing: perCall
         ? {
             type: "per_call",
             groupRatio: GROUP_RATIO,
-            ...(finiteNumber(row.model_price) !== undefined
-              ? { usdPerCall: finiteNumber(row.model_price) }
-              : {}),
+            ...(perCallPrice !== undefined ? { usdPerCall: perCallPrice } : {}),
           }
-        : { type: "per_token", groupRatio: GROUP_RATIO },
+        : perToken
+          ? { type: "per_token", groupRatio: GROUP_RATIO }
+          : { type: "unknown", groupRatio: GROUP_RATIO },
     };
   }
   return models;

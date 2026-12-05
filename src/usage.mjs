@@ -2,7 +2,7 @@
 //
 // 两条独立链路（口径不同，不能混）：
 //   sk- key（推理用）→ /v1/dashboard/billing/subscription + /usage
-//     只能读「这一个 key 的额度条」；total_usage 是老 [OI] 兼容「美分」口径（已 ×100）。
+//     只能读「这一个 key 的额度条」；total_usage 是老 [OI] 兼容「美分」口径（0.01 美元，÷100 才是美元）。
 //   会话令牌（控制台访问令牌，可选）→ /api/user/self（钱包 quota）+ /api/subscription/self（套餐）
 //     读「这个人 + 这份订阅」；套餐到期 end_time 在这里，key 查不到套餐。
 //
@@ -28,31 +28,29 @@ import { ensureSession, readSession } from "./session.mjs";
 const clampPercent = (n) => Math.min(Math.max(n, 0), 100);
 const round2Text = (n) => String(Math.round(n * 100) / 100);
 
-// 会话被吊销（服务端 AUTH_SESSION_REVOKED）时的窗口文案。不能静默降级成
-// 「需会话令牌」，那会让人以为只是没填令牌，而实际是令牌已经死了。
+function rethrowIfAborted(signal, error) {
+  if (signal?.aborted) throw signal.reason ?? error;
+}
+
 const REVOKED_TEXT = "已吊销：请重新登录 CrowLLM 并更新 new_api_refresh";
 
 // /v1/dashboard/billing/subscription 的三个限额字段在本站恒为 100000000：
-// 2026-12-02 用活 key 实测 soft/hard/system_hard 全是这个数（crowllm-key-recon.md §2.1）。
-// 站上最贵的套餐是 $50/月，1 亿 USD 不可能是额度，只能是占位值。
+// 2026-12-02 活 key 实测 soft/hard/system_hard 全是这个数（crowllm-key-recon.md §2.1）。
+// 站上最贵套餐是 Max $50/月（crowllm-api-contract.md:121），1 亿 USD 不可能是额度，只能是占位值。
+// 三值同为占位值时判「没有额度分母」，否则账号页会显示 $100,000,000 的假总额。
 const PLACEHOLDER_LIMIT_USD = 100000000;
-
-// 宿主 reports.mjs 只把 aside === true 当布尔用（字符串会被判 false），
-// 所以说明文字走 name/display，aside 只给布尔。
 
 async function quotaPerUnit(signal) {
   try {
     const status = await fetchJson(`${CROWLLM_BASE}/api/status`, { signal, timeoutMs: 10000 });
     const value = finiteNumber(status?.data?.quota_per_unit);
     if (value !== undefined && value > 0) return value;
-  } catch {
-    // 公开端点，拿不到就用实测默认值，不让整次读数失败
+  } catch (e) {
+    rethrowIfAborted(signal, e);
   }
   return QUOTA_PER_UNIT_FALLBACK;
 }
 
-// 套餐名不在 /api/subscription/self 的行里（SubscriptionSummary 只有 subscription 快照），
-// 需要用公开的 /api/subscription/plans 目录按 plan_id 反查 title。
 async function planTitles(signal) {
   try {
     const body = await fetchJson(`${CROWLLM_BASE}/api/subscription/plans`, { signal, timeoutMs: 10000 });
@@ -64,13 +62,12 @@ async function planTitles(signal) {
       if (id !== undefined && typeof plan?.title === "string") map.set(id, plan.title);
     }
     return map;
-  } catch {
+  } catch (e) {
+    rethrowIfAborted(signal, e);
     return new Map();
   }
 }
 
-// key 的真实额度分母。三个字段是同一占位值时必须判为「没有额度」，
-// 否则页面会把 $100,000,000 当成剩余额度的上限显示出来。
 function keyLimitUsd(sub) {
   const present = [
     finiteNumber(sub?.hard_limit_usd),
@@ -83,9 +80,6 @@ function keyLimitUsd(sub) {
   return usable.length > 0 ? Math.max(...usable) : undefined;
 }
 
-// sk- key 链路：key 自身的额度条 + 已用量。
-// 有真实分母才产出 limit/amount 成对的额度窗口；没有分母就只报已用量，
-// 绝不把占位值当额度（amount 与 limit 必须成对，单给 amount 宿主看不见）。
 async function keyReadings(key, signal) {
   const headers = { authorization: `Bearer ${key}` };
   const sub = await fetchJson(`${CROWLLM_BASE}/v1/dashboard/billing/subscription`, {
@@ -99,14 +93,15 @@ async function keyReadings(key, signal) {
     timeoutMs: 12000,
   });
   const totalUsage = finiteNumber(usage?.total_usage);
-  if (totalUsage === undefined) return null;
+  if (totalUsage === undefined || totalUsage < 0) {
+    throw new Error("API Key 用量响应中的 total_usage 缺失或为负数");
+  }
 
-  // total_usage 是美分口径：上游按 total_used × 100 ÷ quota_per_unit 生成。
+  // total_usage 是 0.01 美元口径：上游按 total_used（quota）× 100 ÷ quota_per_unit 生成。
   // 实测对账（crowllm-key-recon.md §3.1，同一时刻取数）：total_used 336652 →
   // 336652 × 100 ÷ 500000 = 67.3304 = total_usage 实测值；÷100 = $0.6733。
-  // 若直接当美元读，$67.33 会比套餐已用 $0.78 大 86 倍，与钱包 used_quota 也对不上。
+  // 直接当美元读会大 100 倍（$67.33），与套餐已用 $0.78、钱包 used_quota 都对不上。
   const usedUsd = totalUsage / 100;
-
   const limit = keyLimitUsd(sub);
   const keyExpiry = toMillis(sub?.access_until);
 
@@ -142,9 +137,6 @@ async function keyReadings(key, signal) {
   };
 }
 
-// 会话令牌链路：钱包余额 + 活跃套餐。
-// 失败分两类：鉴权失败（401/403 或 AUTH_* 码）交给调用方去续期重试；
-// 其余（超时、5xx、形状不对）只当作这一条读数缺失。
 const AUTH_CODES = new Set([
   "AUTH_UNAUTHORIZED",
   "AUTH_TOKEN_EXPIRED",
@@ -187,6 +179,7 @@ async function sessionReadings(sessionToken, perUnit, signal) {
       if (name) out.user = name;
     }
   } catch (e) {
+    rethrowIfAborted(signal, e);
     out.errors.push(`钱包读数失败：${e.message}`);
     if (isAuthFailure(e)) out.authError = e;
     if (e?.code === "AUTH_SESSION_REVOKED") out.revoked = true;
@@ -228,6 +221,7 @@ async function sessionReadings(sessionToken, perUnit, signal) {
       if (out.until === undefined && end) out.until = end;
     }
   } catch (e) {
+    rethrowIfAborted(signal, e);
     out.errors.push(`套餐读数失败：${e.message}`);
     if (isAuthFailure(e)) out.authError ??= e;
     if (e?.code === "AUTH_SESSION_REVOKED") out.revoked = true;
@@ -245,20 +239,14 @@ function firstString(...values) {
 
 export async function accountUsage(getAuth, info, { signal, client, providerId, now, retryDelayMs } = {}) {
   const auth = typeof getAuth === "function" ? await getAuth() : (getAuth ?? {});
-  // 密钥只来自用户输入（登录表单落库的凭据）或环境变量，代码里没有任何默认值。
   const key = firstString(auth?.key, process.env.CROWLLM_API_KEY);
 
-  // 会话凭据的落库位置由宿主决定，不由插件选：没写 authorize 的登录方式走
-  // 网关 script/host/provider.mjs:126 的兜底（整个 inputs 塞进 metadata）；
-  // 「API Key + 会话令牌」那条自己写了 authorize，metadata 形状由插件定。
-  // 两种形状（顶层字段 / metadata）readSession 都认。
   let session = readSession(auth);
   let secret = auth;
   let sessionNote;
   let revoked = false;
 
   if (session.refresh) {
-    // 只在 access 缺失或临近过期时才花掉 refresh 值：轮转是一次性的，能不用就不浪费。
     const ensured = await ensureSession(secret, {
       client,
       providerId,
@@ -276,6 +264,7 @@ export async function accountUsage(getAuth, info, { signal, client, providerId, 
   const errors = [];
   const windows = [];
   let balance;
+  let keyBalance;
   let plan;
   let until;
   let user;
@@ -289,17 +278,16 @@ export async function accountUsage(getAuth, info, { signal, client, providerId, 
       if (r) {
         windows.push(...r.windows);
         keyRead = true;
-        if (r.balance !== undefined) balance = r.balance;
+        if (r.balance !== undefined) keyBalance = r.balance;
       }
     } catch (e) {
+      rethrowIfAborted(signal, e);
       errors.push(`Key 额度读数失败：${e.message}`);
     }
   }
 
   if (session.access) {
     let s = await sessionReadings(session.access, perUnit, signal);
-    // 手上这枚 access 被判 401：强制续期一次再读。会话已被吊销时不再换第二次
-    // ——那个值已经花掉了，再送一次只会把吊销确认成重放。
     if (s.authError && session.refresh && !revoked && !s.revoked) {
       const forced = await ensureSession(secret, {
         client,
@@ -321,23 +309,22 @@ export async function accountUsage(getAuth, info, { signal, client, providerId, 
     if (s.revoked) revoked = true;
     windows.push(...s.windows);
     errors.push(...s.errors);
-    if (balance === undefined && s.balance !== undefined) balance = s.balance;
+    // 有会话令牌时，顶层 balance 表示用户钱包；Key 自身额度保留在独立窗口。
+    if (s.balance !== undefined) balance = s.balance;
     if (plan === undefined) plan = s.plan;
     if (until === undefined) until = s.until;
     if (user === undefined) user = s.user;
   } else if (keyRead) {
-    // 套餐只能从会话令牌读；key 读到了但没有令牌时说明为什么页面上没有套餐那一段，
-    // 而不是让人以为额度就是全部。
     windows.push({ name: "套餐用量", unit: "USD", display: "需会话令牌", aside: true });
   }
 
   if (revoked) {
-    // 吊销不能降级成「需会话令牌」：那是「没填」，这是「已经失效」，处置完全不同。
     windows.push({ name: "会话令牌", display: REVOKED_TEXT, aside: true });
     if (sessionNote === undefined) sessionNote = REVOKED_TEXT;
   }
   if (sessionNote) errors.push(sessionNote);
 
+  if (balance === undefined) balance = keyBalance;
   if (balance === undefined) {
     balance = windows.find((w) => typeof w.balance === "number")?.balance;
   }
