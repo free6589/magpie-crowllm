@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 
 import { modelsFromPricing } from "../src/pricing.mjs";
 import { refreshSession, resetRefreshState } from "../src/refresh.mjs";
+import { resetRotationMemory } from "../src/session.mjs";
 import { accountUsage } from "../src/usage.mjs";
 
 const realFetch = globalThis.fetch;
@@ -21,6 +22,7 @@ function json(body, headers = {}) {
 afterEach(() => {
   globalThis.fetch = realFetch;
   resetRefreshState();
+  resetRotationMemory();
 });
 
 test("quota_type accepts numeric strings and does not guess unknown enum values", () => {

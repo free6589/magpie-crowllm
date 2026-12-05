@@ -1,6 +1,23 @@
 // 控制台会话续期：用一个 new_api_refresh 值换一枚新的 access token。
 //
-// 轮转是一次性的：同一个值并发只允许一个请求；成功结果在服务端重放窗口内复用。
+// 协议（new-api 服务端 src-ref/auth_session.go 与 2026-12-03 07:00 的 HAR 实测一致）：
+//   POST /api/user/auth/refresh，无请求体
+//   Cookie: new_api_refresh=<sid>.<secret>；X-Auth-Session: <sid>（对不上即 409 AUTH_SESSION_MISMATCH）
+//   200 { success:true, data:{ access_token, access_expires_at, session:{ sid }, user:{…} } }
+//   同一响应的 Set-Cookie 给出下一个 refresh 值（sid 不变、secret 换掉），响应体里没有。
+//
+// 三个时限（src-ref/auth_token.go:20-23）：
+//   AccessTokenTTL=15m       access token 寿命，续期提前量 REFRESH_LEAD_MS 由它推；
+//   LoginSessionTTL=30d      整条登录会话（refresh 值）的寿命，过期只能重新登录；
+//   RefreshReplayWindow=30s  服务端给「旧值」的宽限窗口。
+//
+// 旧值超窗重放会整族吊销，这是本地单飞与结果复用的来由，不是性能优化：
+// 窗口内重放服务端回 409 AUTH_REFRESH_RACE（可重试）；超过窗口就写 deny fence、把会话行置为
+// revoked（reason=refresh_reuse，src-ref/user_session.go:531-557），控制器再翻成
+// 401 AUTH_SESSION_REVOKED（auth_session.go:276-277、476）。一次重复提交的代价是整条会话。
+// 所以这里做两件事：同一个 refresh 值并发只花一次（single-flight）；刚换到的结果在同一个 30s
+// 窗口内复用，不再拿已经花掉的旧值请求一次。
+//
 // 续期请求开始后不再由某一个调用者的 AbortSignal 单独取消：这会让该调用者取消时
 // 连带中断同账号的其他等待者，而且服务端可能已经轮转令牌、客户端却收不到新 Cookie。
 // 已经开始的轮转必须读完响应并交给 ensureSession 写回；尚未开始时仍尊重预先触发的取消。

@@ -12,7 +12,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { readSession, withSession, ensureSession } from "../src/session.mjs";
+import { readSession, resetRotationMemory, withSession, ensureSession } from "../src/session.mjs";
 import {
   parseSessionValue,
   jwtExpiry,
@@ -119,6 +119,7 @@ function store(seed) {
 
 test.beforeEach(() => {
   resetRefreshState();
+  resetRotationMemory();
 });
 
 test("parseSessionValue 接受裸值、单条 cookie、整条 Cookie 头；sid 只在合法 uuid 时给出", () => {

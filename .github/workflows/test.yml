@@ -1,0 +1,30 @@
+name: test
+
+# 零依赖插件：没有 lockfile，也没有 npm install 这一步，所以 CI 只跑测试。
+# 只做测试，不打包、不发布，不碰 npm publish。
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: node ${{ matrix.node }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        node: ["18", "20", "22"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+      # 用 package.json 里的 `node --test test/*.test.mjs`（显式文件名，不靠目录发现的版本差异）。
+      # 不加 `||` 兜底：用例真失败时就必须失败，不能换个命令把它跑绿。
+      - name: npm test
+        run: npm test

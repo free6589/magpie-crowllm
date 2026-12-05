@@ -2,7 +2,7 @@
 //
 // 两条独立链路（口径不同，不能混）：
 //   sk- key（推理用）→ /v1/dashboard/billing/subscription + /usage
-//     只能读「这一个 key 的额度条」；total_usage 是老 [OI] 兼容「美分」口径（已 ×100）。
+//     只能读「这一个 key 的额度条」；total_usage 是老 [OI] 兼容「美分」口径（0.01 美元，÷100 才是美元）。
 //   会话令牌（控制台访问令牌，可选）→ /api/user/self（钱包 quota）+ /api/subscription/self（套餐）
 //     读「这个人 + 这份订阅」；套餐到期 end_time 在这里，key 查不到套餐。
 //
@@ -33,6 +33,11 @@ function rethrowIfAborted(signal, error) {
 }
 
 const REVOKED_TEXT = "已吊销：请重新登录 CrowLLM 并更新 new_api_refresh";
+
+// /v1/dashboard/billing/subscription 的三个限额字段在本站恒为 100000000：
+// 2026-12-02 活 key 实测 soft/hard/system_hard 全是这个数（crowllm-key-recon.md §2.1）。
+// 站上最贵套餐是 Max $50/月（crowllm-api-contract.md:121），1 亿 USD 不可能是额度，只能是占位值。
+// 三值同为占位值时判「没有额度分母」，否则账号页会显示 $100,000,000 的假总额。
 const PLACEHOLDER_LIMIT_USD = 100000000;
 
 async function quotaPerUnit(signal) {
@@ -92,6 +97,10 @@ async function keyReadings(key, signal) {
     throw new Error("API Key 用量响应中的 total_usage 缺失或为负数");
   }
 
+  // total_usage 是 0.01 美元口径：上游按 total_used（quota）× 100 ÷ quota_per_unit 生成。
+  // 实测对账（crowllm-key-recon.md §3.1，同一时刻取数）：total_used 336652 →
+  // 336652 × 100 ÷ 500000 = 67.3304 = total_usage 实测值；÷100 = $0.6733。
+  // 直接当美元读会大 100 倍（$67.33），与套餐已用 $0.78、钱包 used_quota 都对不上。
   const usedUsd = totalUsage / 100;
   const limit = keyLimitUsd(sub);
   const keyExpiry = toMillis(sub?.access_until);

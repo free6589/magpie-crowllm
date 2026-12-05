@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 
 import { finiteNumber, unwrapEnvelope } from "../src/http.mjs";
 import { modelsFromPricing } from "../src/pricing.mjs";
-import { ensureSession } from "../src/session.mjs";
+import { ensureSession, resetRotationMemory } from "../src/session.mjs";
 import { resetRefreshState } from "../src/refresh.mjs";
 import { accountUsage } from "../src/usage.mjs";
 
@@ -32,6 +32,7 @@ function installFetch(handler) {
 afterEach(() => {
   globalThis.fetch = realFetch;
   resetRefreshState();
+  resetRotationMemory();
 });
 
 test("finiteNumber rejects blank strings instead of silently pricing them as zero", () => {
