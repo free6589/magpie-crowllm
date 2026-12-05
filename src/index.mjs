@@ -81,14 +81,16 @@ export default async function magpieCrowllmPlugin(input, options = {}) {
             if (session?.access) metadata.sessionToken = session.access;
             if (session?.refresh) metadata.refreshValue = session.refresh;
             if (session?.expires) metadata.sessionExpires = session.expires;
-            // 顶层 expires 是会话到期（30 天），不是 metadata.sessionExpires 那枚 access 到期。
-            // 服务端没报会话到期就不写：不能用 15 分钟的 access 到期顶替，那是误导。
-            const expires = session?.sessionExpires;
+            // 到期给两个键：expiresAt 让宿主派生公开到期字段（账号页「有效期」），
+            // expires 给 accounts.mjs:73 的保活逻辑。值都是会话到期（30 天），
+            // 不是 metadata.sessionExpires 那枚 access 到期。服务端没报就不写：
+            // 不能用 15 分钟的 access 到期顶替，那是误导。
+            const expiresAt = session?.sessionExpires;
             return {
               type: "success",
               key: inputs.key,
               metadata,
-              ...(expires ? { expires } : {}),
+              ...(expiresAt ? { expiresAt, expires: expiresAt } : {}),
             };
           },
         },
@@ -122,13 +124,13 @@ export default async function magpieCrowllmPlugin(input, options = {}) {
         if (!ensured.access) throw new Error(ensured.error ?? "CrowLLM 会话续期失败");
         // 已经把轮转后的值写回账号了（ensureSession 内部走 client.auth.set）；
         // 这里返回增量，供不支持 client 的宿主自己合并。
-        // 顶层 expires 给会话到期，access 到期留在插件写回的 metadata.sessionExpires 上。
-        // 服务端没报会话到期就不给，不拿 access 到期顶替。
-        const expires = ensured.sessionExpires;
+        // 顶层 expiresAt / expires 都给会话到期，access 到期留在插件写回的
+        // metadata.sessionExpires 上。服务端没报会话到期就不给，不拿 access 到期顶替。
+        const expiresAt = ensured.sessionExpires;
         return {
           access: ensured.access,
           ...(ensured.refresh ? { refresh: ensured.refresh } : {}),
-          ...(expires ? { expires } : {}),
+          ...(expiresAt ? { expiresAt, expires: expiresAt } : {}),
         };
       },
       async usage(getAuth, info) {
