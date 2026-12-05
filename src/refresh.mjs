@@ -3,7 +3,8 @@
 // 协议（new-api 服务端 src-ref/auth_session.go 与 2026-12-03 07:00 的 HAR 实测一致）：
 //   POST /api/user/auth/refresh，无请求体
 //   Cookie: new_api_refresh=<sid>.<secret>；X-Auth-Session: <sid>（对不上即 409 AUTH_SESSION_MISMATCH）
-//   200 { success:true, data:{ access_token, access_expires_at, session:{ sid }, user:{…} } }
+//   200 { success:true, data:{ access_token, access_expires_at,
+//                             session:{ sid, expires_at }, user:{…} } }
 //   同一响应的 Set-Cookie 给出下一个 refresh 值（sid 不变、secret 换掉），响应体里没有。
 //
 // 三个时限（src-ref/auth_token.go:20-23）：
@@ -236,7 +237,11 @@ async function performRefresh(parsed, options) {
   }
 
   const refresh = rotatedRefresh(res);
+  // 两种到期分开返回：expires 是 access token 的（15 分钟），sessionExpires 是整条登录会话的
+  // （LoginSessionTTL=30d，来自 data.session.expires_at，src-ref/auth_session.go:45）。
+  // 后者过期只能重新登录，不能靠续期救回来，所以必须单独带出去。
   const expires = toMillis(data.access_expires_at) ?? jwtExpiry(access);
+  const sessionExpires = toMillis(data.session?.expires_at);
   const sid = typeof data.session?.sid === "string" ? data.session.sid : parsed.sid;
 
   return {
@@ -245,6 +250,7 @@ async function performRefresh(parsed, options) {
     rotated: refresh !== undefined && refresh !== parsed.token,
     sid,
     expires,
+    sessionExpires,
     user: data.user && typeof data.user === "object" ? data.user : undefined,
   };
 }
