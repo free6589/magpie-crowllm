@@ -107,3 +107,24 @@ test("one caller's AbortSignal cannot cancel a shared refresh needed by another 
   assert.equal(a.refresh, NEW_REFRESH);
   assert.equal(b.refresh, NEW_REFRESH);
 });
+
+test("单位价格精度高于金额精度：极小的 cache_read 不被抹成 0（等于把收费项显示成免费）", () => {
+  const models = modelsFromPricing({
+    data: [
+      // 实测最便宜模型已到 input 1.4e-5；缓存价再乘一次 cache_ratio，这里取更小的一档
+      { model_name: "cheap", quota_type: 0, model_ratio: 0.000007, completion_ratio: 2, cache_ratio: 0.02 },
+    ],
+  });
+  assert.equal(models.cheap.cost.input, 0.000014);
+  assert.equal(models.cheap.cost.output, 0.000028);
+  // round6 会把 2.8e-7 抹成 0；单价必须保留到更高精度才不丢收费项
+  assert.equal(models.cheap.cost.cache_read, 2.8e-7);
+  assert.notEqual(models.cheap.cost.cache_read, 0);
+});
+
+test("提高单价精度不改变真实量级的价格（0.59758 这类仍需精确到 6 位以内）", () => {
+  const models = modelsFromPricing({
+    data: [{ model_name: "glm", quota_type: 0, model_ratio: 0.2988, completion_ratio: 3.5, cache_ratio: 0.25 }],
+  });
+  assert.deepEqual(models.glm.cost, { input: 0.5976, output: 2.0916, cache_read: 0.1494 });
+});

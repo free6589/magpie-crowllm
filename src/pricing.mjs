@@ -8,10 +8,15 @@
 //   group_ratio：/api/pricing 顶层 group_ratio 实测全组为 1（{"free":1,"pro":1}），
 //   换算按 1 计、不再乘组倍率。上游若引入非 1 组倍率，需要按 enable_groups 展开成多条价格。
 
-import { finiteNumber, round6 } from "./http.mjs";
+import { finiteNumber } from "./http.mjs";
 
 const USD_PER_M_PER_RATIO = 2;
 const GROUP_RATIO = 1;
+
+// 单价精度必须比金额高：这里是 $/1M token，最便宜的模型已到 1.4e-5，缓存价再乘一次
+// cache_ratio（实测最小 2.8e-6，离 1e-6 只有 2.8 倍余量）。用 round6 会把再便宜一档的
+// 缓存价直接抹成 0，等于把收费项显示成免费。金额（余额、用量）仍用 round6。
+const roundPrice = (n) => Math.round(n * 1e12) / 1e12;
 
 function nonNegativeNumber(value) {
   const number = finiteNumber(value);
@@ -42,15 +47,15 @@ function perTokenCost(row) {
   if (completion === undefined) return null;
 
   const cost = {
-    input: round6(ratio * USD_PER_M_PER_RATIO * GROUP_RATIO),
-    output: round6(ratio * completion * USD_PER_M_PER_RATIO * GROUP_RATIO),
+    input: roundPrice(ratio * USD_PER_M_PER_RATIO * GROUP_RATIO),
+    output: roundPrice(ratio * completion * USD_PER_M_PER_RATIO * GROUP_RATIO),
   };
   const cache =
     row.cache_ratio === undefined || row.cache_ratio === null
       ? undefined
       : nonNegativeNumber(row.cache_ratio);
   if (cache !== undefined) {
-    cost.cache_read = round6(ratio * cache * USD_PER_M_PER_RATIO * GROUP_RATIO);
+    cost.cache_read = roundPrice(ratio * cache * USD_PER_M_PER_RATIO * GROUP_RATIO);
   }
   return cost;
 }
