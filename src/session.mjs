@@ -136,10 +136,16 @@ export function withSession(auth, next) {
   const base = auth && typeof auth === "object" ? { ...auth } : {};
   const patch = { sessionToken: next.access, ...(next.expires ? { sessionExpires: next.expires } : {}) };
   if (next.refresh) patch.refreshValue = next.refresh;
-  // 顶层 expires 装会话到期，不装 access 到期：凭据这份东西（refresh 值）的寿命是 30 天的
-  // 登录会话，access token 只是它派生出来的 15 分钟票据，那个留 metadata.sessionExpires。
-  // 服务端没报会话到期时**不写**，绝不拿 access 到期顶替 —— 那会让账号页显示「15 分钟后过期」，
-  // 而实际上插件会自动续期、根本不需要重新登录。留空比撒谎好。
+  // 展示用的到期时刻必须叫 expiresAt。宿主 account_store/plugin_public.rs 的 EXPIRY_KEYS
+  // 只认 accessTokenExpiresAt / expiresAt / tokenExpiresAt / expiresAtMs / tokenExpireAt /
+  // expires_at / expiration —— 不认 expires。写 expires 只会存进 pluginSecret，公开视图里
+  // 一个到期字段都派生不出来，账号页「有效期」就一直是「—」。这里两个都写：
+  //   expiresAt —— 给宿主派生公开到期字段（账号页显示）；
+  //   expires  —— accounts.mjs:73 的保活逻辑读的是它。
+  // 值都是**登录会话到期**，不是 access 到期：凭据（refresh 值）的寿命是 30 天的登录会话，
+  // access token 只是它派生出来的 15 分钟票据，那个留 metadata.sessionExpires。
+  // 服务端没报会话到期时**不写**，绝不拿 access 到期顶替 —— 账号页会显示「15 分钟后过期」，
+  // 而插件其实会自动续期、根本不需要重新登录。留空比撒谎好。
 
   const hasMetadata = !!base.metadata && typeof base.metadata === "object";
   if (hasMetadata) base.metadata = { ...base.metadata, ...patch };
@@ -155,15 +161,21 @@ export function withSession(auth, next) {
   // 宿主 refresh() 合并出来的 oauth 形状是 { access, refresh, expires }。这几个键不同步，
   // readSession 的「顶层优先」就会把旧 access 读回来，再拿它去请求、再吃一次 401。
   sync("access", next.access);
-  // 顶层 expires 例外：它就是这次要补上的会话到期，兜底形状（纯 metadata）本来没有这个键，
-  // 也照样写出来，否则会话到期永远没地方落。
-  if (next.sessionExpires !== undefined) base.expires = next.sessionExpires;
+  // 这两个是例外：兜底形状（纯 metadata）本来没有它们，也要照样写出来，
+  // 否则会话到期永远没地方落（expiresAt 不写 → 账号页有效期永远是「—」）。
+  if (next.sessionExpires !== undefined) {
+    base.expiresAt = next.sessionExpires;
+    base.expires = next.sessionExpires;
+  }
 
   if (!hasMetadata && !Object.hasOwn(base, "access")) {
     base.sessionToken = next.access;
     if (next.expires) base.sessionExpires = next.expires;
     if (next.refresh) base.refreshValue = next.refresh;
-    if (next.sessionExpires !== undefined) base.expires = next.sessionExpires;
+    if (next.sessionExpires !== undefined) {
+      base.expiresAt = next.sessionExpires;
+      base.expires = next.sessionExpires;
+    }
   }
   return base;
 }

@@ -276,3 +276,42 @@ test("会话到期已知时，顶层 expires 与会话到期一致，且不等�
   assert.notEqual(secret.expires, NOW + ACCESS_TTL_MS);
   assert.ok(secret.expires > secret.metadata.sessionExpires, "会话到期必须晚于 access 到期");
 });
+
+test("必须写 expiresAt：宿主公开字段只认 EXPIRY_KEYS，不认 expires", () => {
+  // 宿主 account_store/plugin_public.rs：
+  //   const EXPIRY_KEYS = [accessTokenExpiresAt, expiresAt, tokenExpiresAt,
+  //                        expiresAtMs, tokenExpireAt, expires_at, expiration];
+  // 写成 expires 只会留在 pluginSecret 里，公开视图派生不出任何到期字段，
+  // 账号页「有效期」就一直是「—」。这条用例把键名钉死，防止再改回去。
+  const HOST_EXPIRY_KEYS = [
+    "accessTokenExpiresAt", "expiresAt", "tokenExpiresAt", "expiresAtMs", "tokenExpireAt", "expires_at", "expiration",
+  ];
+  const stored = { type: "api", key: "sk", metadata: { key: "sk" } };
+  const secret = withSession(stored, {
+    access: ACCESS,
+    refresh: NEW_REFRESH,
+    expires: NOW + ACCESS_TTL_MS,
+    sessionExpires: NOW + SESSION_TTL_MS,
+  });
+
+  assert.equal(secret.expiresAt, NOW + SESSION_TTL_MS, "会话到期要落在 expiresAt 上");
+  assert.ok(HOST_EXPIRY_KEYS.includes("expiresAt"), "expiresAt 必须在宿主白名单里");
+  assert.equal(HOST_EXPIRY_KEYS.includes("expires"), false, "expires 不在宿主白名单里，光写它没用");
+});
+
+test("服务端没报会话到期时，expiresAt 也不能凭空出现（否则账号页会显示假日期）", () => {
+  const stored = { type: "api", key: "sk", metadata: { key: "sk" } };
+  const secret = withSession(stored, { access: ACCESS, refresh: NEW_REFRESH, expires: NOW + ACCESS_TTL_MS });
+  assert.equal(Object.hasOwn(secret, "expiresAt"), false);
+  assert.equal(Object.hasOwn(secret, "expires"), false);
+});
+
+test("index.mjs 的 authorize 同时给出 expiresAt 与 expires（新账号立刻有有效期）", async () => {
+  serve(refreshOk(ACCESS));
+  const hooks = await plugin({}, {});
+  const method = hooks.auth.methods[1];
+  const result = await method.authorize({ refreshValue: OLD_REFRESH, key: "sk" });
+  assert.equal(result.type, "success");
+  assert.equal(result.expiresAt, Math.floor((NOW + SESSION_TTL_MS) / 1000) * 1000);
+  assert.equal(result.expires, result.expiresAt, "两个键同值，各喂一个消费方");
+});
