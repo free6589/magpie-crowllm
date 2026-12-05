@@ -63,11 +63,20 @@ function recallRotation(refresh) {
 function mergeRemembered(current, entry) {
   const fresher =
     entry.expires !== undefined && (current.expires === undefined || entry.expires >= current.expires);
+  const sessionExpires = entry.sessionExpires ?? current.sessionExpires;
   return {
     access: current.access && !fresher ? current.access : entry.access,
     refresh: entry.refresh,
     expires: fresher ? entry.expires : current.expires,
+    ...(sessionExpires !== undefined ? { sessionExpires } : {}),
   };
+}
+
+/** 把落库里的时间字段统一成毫秒；空、非数、非正一律当「没写」。 */
+function millis(value) {
+  const n = typeof value === "string" ? Number(value) : value;
+  if (!Number.isFinite(n) || n <= 0) return undefined;
+  return n < 1e12 ? Math.round(n * 1000) : Math.round(n);
 }
 
 function pick(source, keys) {
@@ -86,6 +95,8 @@ function pick(source, keys) {
  *   网关兜底形状 { type, key, metadata: { key, sessionToken, refreshValue } }
  *   宿主 authorize/refresh 合并形状 { type, access, refresh, expires, … }
  * 顶层优先：宿主合并写的是顶层，那是最新的一次；纯 metadata 形状没有顶层键，自然落到 metadata。
+ *
+ * 返回 { access, refresh, expires, sessionExpires? }：expires 是 access 到期，顶层 expires 不是它。
  */
 export function readSession(auth, env = process.env) {
   const metadata = auth?.metadata && typeof auth.metadata === "object" ? auth.metadata : undefined;
@@ -97,28 +108,43 @@ export function readSession(auth, env = process.env) {
     pick(auth, REFRESH_KEYS) ||
     pick(metadata, REFRESH_KEYS) ||
     (typeof env.CROWLLM_REFRESH_TOKEN === "string" ? env.CROWLLM_REFRESH_TOKEN : "");
-  // 宿主 oauth 形状把到期时间放在顶层 expires（accounts.mjs 的 publicAccount 也读它）。
-  const stored = Number(auth?.sessionExpires ?? metadata?.sessionExpires ?? auth?.expires);
-  const expires =
-    (Number.isFinite(stored) && stored > 0 ? stored : undefined) ?? jwtExpiry(access);
-  return { access, refresh, expires };
+  // 两种到期分开放，别互相冒充：
+  //   expires —— access token 的到期（15 分钟）。优先读令牌自身的 exp；令牌不是 JWT 时退回落库的
+  //     sessionExpires，那个键（含 metadata 里的）一直存的就是 access 到期。
+  //   sessionExpires —— 整条登录会话的到期（30 天），只认顶层 expires，见下方 withSession。
+  // 顶层 expires 曾经被当 access 到期读，结果是拿 30 天的会话寿命去判断 15 分钟的令牌：
+  // 临近过期永远不成立，续期永远不触发，最后 401。
+  const storedAccess = millis(auth?.sessionExpires) ?? millis(metadata?.sessionExpires);
+  const expires = jwtExpiry(access) ?? storedAccess;
+  const sessionExpires = millis(auth?.expires);
+  return {
+    access,
+    refresh,
+    expires,
+    ...(sessionExpires !== undefined ? { sessionExpires } : {}),
+  };
 }
 
 /**
  * 把续期结果合并回完整 secret。只动会话相关的键，key/metadata 其余字段原样保留。
  *
- * 两处都写同一个值：宿主可能把增量凭据 merge 到顶层（accounts.mjs:100），
+ * 令牌与会话相关的字段两处都写：宿主可能把增量凭据 merge 到顶层（accounts.mjs:100），
  * 那时若 metadata 里还留着上一轮的旧值，下次读就会拿到一枚已经作废的 refresh 值。
+ * 但两种到期写在不同层：access 到期 → metadata.sessionExpires，会话到期 → 顶层 expires。
  */
 export function withSession(auth, next) {
   const base = auth && typeof auth === "object" ? { ...auth } : {};
   const patch = { sessionToken: next.access, ...(next.expires ? { sessionExpires: next.expires } : {}) };
   if (next.refresh) patch.refreshValue = next.refresh;
+  // 顶层 expires 装会话到期，不装 access 到期：凭据这份东西（refresh 值）的寿命是 30 天的
+  // 登录会话，access token 只是它派生出来的 15 分钟票据，那个留 metadata.sessionExpires。
+  // 服务端没报会话到期时**不写**，绝不拿 access 到期顶替 —— 那会让账号页显示「15 分钟后过期」，
+  // 而实际上插件会自动续期、根本不需要重新登录。留空比撒谎好。
 
   const hasMetadata = !!base.metadata && typeof base.metadata === "object";
   if (hasMetadata) base.metadata = { ...base.metadata, ...patch };
 
-  // 顶层只在本来就有同名字段时同步，不给纯 metadata 形状凭空加键。
+  // 其余顶层字段只在本来就有同名字段时同步，不给纯 metadata 形状凭空加键。
   const sync = (key, value) => {
     if (value !== undefined && Object.hasOwn(base, key)) base[key] = value;
   };
@@ -129,12 +155,15 @@ export function withSession(auth, next) {
   // 宿主 refresh() 合并出来的 oauth 形状是 { access, refresh, expires }。这几个键不同步，
   // readSession 的「顶层优先」就会把旧 access 读回来，再拿它去请求、再吃一次 401。
   sync("access", next.access);
-  sync("expires", next.expires);
+  // 顶层 expires 例外：它就是这次要补上的会话到期，兜底形状（纯 metadata）本来没有这个键，
+  // 也照样写出来，否则会话到期永远没地方落。
+  if (next.sessionExpires !== undefined) base.expires = next.sessionExpires;
 
   if (!hasMetadata && !Object.hasOwn(base, "access")) {
     base.sessionToken = next.access;
     if (next.expires) base.sessionExpires = next.expires;
     if (next.refresh) base.refreshValue = next.refresh;
+    if (next.sessionExpires !== undefined) base.expires = next.sessionExpires;
   }
   return base;
 }
@@ -168,7 +197,8 @@ function sleep(ms) {
  *   - force（调用方刚被 401 打过）。
  * 有 refresh 值但 access 仍宽裕时不换 —— 旧值换一次就作废，能不用就不浪费。
  *
- * 返回 { access, refresh, expires, secret, rotated, revoked, error, persisted }；
+ * 返回 { access, refresh, expires, sessionExpires?, secret, rotated, revoked, error, persisted }；
+ * expires 是 access 到期，sessionExpires 是登录会话到期（不知道就不带这个键）。
  * 绝不抛：调用方要按「还能不能读」自行决定怎么报给宿主。
  */
 export async function ensureSession(auth, options = {}) {
@@ -233,10 +263,13 @@ export async function ensureSession(auth, options = {}) {
     attempt++;
     try {
       const result = await refreshSession(session.refresh, { ...refreshOptions, signal, now });
+      // 会话到期在轮转前后不变（sid 不变，只换 secret），响应没带就用账号里已有的那枚。
+      const sessionExpires = result.sessionExpires ?? session.sessionExpires;
       const next = {
         access: result.access,
         refresh: result.refresh ?? session.refresh,
         expires: result.expires,
+        ...(sessionExpires !== undefined ? { sessionExpires } : {}),
       };
       const secret = withSession(auth, next);
       const saved = await persist(client, providerId, secret);

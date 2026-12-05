@@ -26,6 +26,8 @@ const plugin = (await import("../src/index.mjs")).default;
 
 // 用例里的「现在」= 真实时钟：STALE 是 1 分钟前，FRESH 是 1 小时后，都远离 5 分钟续期线。
 const NOW = Date.now();
+// 登录会话时长（服务端 LoginSessionTTL=30d）
+const SESSION_TTL_MS = 30 * 86400_000;
 const SID = "11111111-2222-3333-4444-555555555555";
 const OLD_REFRESH = `${SID}.oldsecret0001`;
 const NEW_REFRESH = `${SID}.newsecret0002`;
@@ -59,7 +61,13 @@ const refreshOk = (access, { rotate = NEW_REFRESH, expiresAt = NOW + 15 * 60_000
         access_token: access,
         token_type: "Bearer",
         access_expires_at: Math.floor(expiresAt / 1000),
-        session: { sid: SID, current: true, login_method: "oauth:github" },
+        session: {
+          sid: SID,
+          current: true,
+          login_method: "oauth:github",
+          // 真实上游带登录会话到期（LoginSessionTTL=30d），HAR 实测字段名 expires_at
+          expires_at: Math.floor((NOW + SESSION_TTL_MS) / 1000),
+        },
         user: { id: 1, username: "tester", display_name: "Tester", quota: 2500000 },
       },
     },
@@ -419,7 +427,9 @@ test("auth.refresh 钩子：续期成功返回增量凭据，吊销时抛 signIn
   const got = await hooks.auth.refresh(sessionAuth(STALE));
   assert.equal(got.access, FRESH);
   assert.equal(got.refresh, NEW_REFRESH);
-  assert.equal(got.expires, Math.floor((NOW + 15 * 60_000) / 1000) * 1000);
+  // 上游 expires_at 是秒级，归一成毫秒后毫秒位被截掉
+  assert.equal(got.expires, Math.floor((NOW + SESSION_TTL_MS) / 1000) * 1000, "顶层 expires 是登录会话到期");
+  assert.notEqual(got.expires, Math.floor((NOW + 15 * 60_000) / 1000) * 1000, "不是 15 分钟的 access 到期");
   assert.equal(got.type, undefined, "只给增量，不重复给 type/key");
   assert.equal(got.key, undefined);
 
@@ -542,18 +552,25 @@ test("readSession / withSession 覆盖两种落库形状，不丢字段", () => 
 
 test("oauth 形状（宿主 refresh() 合并出来的键）就地更新，不凭空长出 metadata", () => {
   const stored = { type: "oauth", access: STALE, refresh: OLD_REFRESH, expires: NOW - 60_000 };
-  const merged = withSession(stored, { access: FRESH, refresh: NEW_REFRESH, expires: NOW + 900_000 });
+  const merged = withSession(stored, {
+    access: FRESH,
+    refresh: NEW_REFRESH,
+    expires: NOW + 900_000,
+    sessionExpires: NOW + SESSION_TTL_MS,
+  });
 
   assert.equal(merged.type, "oauth");
   assert.equal(merged.access, FRESH);
   assert.equal(merged.refresh, NEW_REFRESH);
-  assert.equal(merged.expires, NOW + 900_000);
+  assert.equal(merged.expires, NOW + SESSION_TTL_MS, "顶层 expires 装登录会话到期");
   assert.equal(merged.metadata, undefined, "oauth 形状本来没有 metadata，不该被我们造一个");
 
   const back = readSession(merged);
   assert.equal(back.access, FRESH, "顶层 access 必须是最新值，否则下次读又拿旧的去撞 401");
   assert.equal(back.refresh, NEW_REFRESH);
-  assert.equal(back.expires, NOW + 900_000, "到期时间优先取落库的 expires");
+  // 顶层 expires 现在装会话到期，不再冒充 access 到期：access 到期取令牌自身的 exp。
+  assert.equal(back.expires, jwtExpiry(FRESH), "access 到期取令牌自身的 exp，不被顶层 expires 干扰");
+  assert.equal(back.sessionExpires, NOW + SESSION_TTL_MS, "顶层 expires 读回来是会话到期");
 });
 
 test("ensureSession 在没有 refresh 值时如实说明原因，不假装续期过", async () => {
