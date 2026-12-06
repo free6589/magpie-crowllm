@@ -98,9 +98,13 @@ test("provider.models 拉 /api/pricing 并转成模型字典（limit/modalities/
   // 按 token 计价：$/1M = ratio×2（输入）、ratio×completion_ratio×2（输出）、ratio×cache_ratio×2（缓存读）
   const ds = models["deepseek-ai/deepseek-v4.1-flash-1017"];
   const row = pricing.data.find((r) => r.model_name === "deepseek-ai/deepseek-v4.1-flash-1017");
-  assert.equal(ds.cost.input, row.model_ratio * 2);
-  assert.equal(ds.cost.output, row.model_ratio * row.completion_ratio * 2);
-  assert.equal(ds.cost.cache_read, row.model_ratio * row.cache_ratio * 2);
+  // 挂牌 = ratio × 2，套餐 5 倍 → 实付再除 5。
+  // 比到 1e-12 而不是比浮点字面值：÷5 会带出 0.00030000000000000003 这类表示误差，
+  // roundPrice 正是把它收敛回可展示的精度。
+  const near = (actual, expected) => assert.ok(Math.abs(actual - expected) < 1e-12, `${actual} ≉ ${expected}`);
+  near(ds.cost.input, (row.model_ratio * 2) / 5);
+  near(ds.cost.output, (row.model_ratio * row.completion_ratio * 2) / 5);
+  near(ds.cost.cache_read, (row.model_ratio * row.cache_ratio * 2) / 5);
   const facts = pricing.official_pricing["deepseek-ai/deepseek-v4.1-flash-1017"].facts;
   assert.equal(ds.limit.context, facts.context);
   assert.equal(ds.limit.output, facts.output);
