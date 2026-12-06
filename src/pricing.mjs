@@ -1,17 +1,26 @@
 // /api/pricing → 网关模型字典。纯转换函数，不做任何网络请求。
 //
 // 价格换算口径（约束，勿改）：
-//   model_ratio 1 = $2 / 1M tokens（new-api 基准价），即 $/1M = ratio × 2；
+//   model_ratio 1 = $2 / 1M tokens（new-api 基准价），即挂牌 $/1M = ratio × 2；
 //   输入   = model_ratio × 2；
 //   输出   = model_ratio × completion_ratio × 2；
 //   缓存读 = model_ratio × cache_ratio × 2（行内缺 cache_ratio 时不给 cache_read，不当 0）；
 //   group_ratio：/api/pricing 顶层 group_ratio 实测全组为 1（{"free":1,"pro":1}），
 //   换算按 1 计、不再乘组倍率。上游若引入非 1 组倍率，需要按 enable_groups 展开成多条价格。
+//
+//   **套餐折扣**：以上是**挂牌价**，本站卖的是 5 倍套餐（充 $5 到账 $25），
+//   实付 = 挂牌 ÷ PLAN_DISCOUNT。对外报的是实付价 —— 用户想知道的是自己实际花了多少，
+//   报挂牌会让每个模型都贵 5 倍。对账依据（2026-12-06 实测，monitor_crowllm.py 同口径）：
+//     ratio 0.025   → 挂牌 in 0.0500 → 实付 0.0100
+//     ratio 0.0175  → 挂牌 in 0.0350 → 实付 0.0070
+//   crowllm.db 的 input_listed / input_eff 两列就是这个关系，逐行 ratio 一致。
 
 import { finiteNumber } from "./http.mjs";
 
 const USD_PER_M_PER_RATIO = 2;
 const GROUP_RATIO = 1;
+// 套餐 5 倍：充 $5 到账 $25，所以实付 = 挂牌 ÷ 5。
+const PLAN_DISCOUNT = 5;
 
 // 单价精度必须比金额高：这里是 $/1M token，最便宜的模型已到 1.4e-5，缓存价再乘一次
 // cache_ratio（实测最小 2.8e-6，离 1e-6 只有 2.8 倍余量）。用 round6 会把再便宜一档的
@@ -47,15 +56,15 @@ function perTokenCost(row) {
   if (completion === undefined) return null;
 
   const cost = {
-    input: roundPrice(ratio * USD_PER_M_PER_RATIO * GROUP_RATIO),
-    output: roundPrice(ratio * completion * USD_PER_M_PER_RATIO * GROUP_RATIO),
+    input: roundPrice((ratio * USD_PER_M_PER_RATIO * GROUP_RATIO) / PLAN_DISCOUNT),
+    output: roundPrice((ratio * completion * USD_PER_M_PER_RATIO * GROUP_RATIO) / PLAN_DISCOUNT),
   };
   const cache =
     row.cache_ratio === undefined || row.cache_ratio === null
       ? undefined
       : nonNegativeNumber(row.cache_ratio);
   if (cache !== undefined) {
-    cost.cache_read = roundPrice(ratio * cache * USD_PER_M_PER_RATIO * GROUP_RATIO);
+    cost.cache_read = roundPrice((ratio * cache * USD_PER_M_PER_RATIO * GROUP_RATIO) / PLAN_DISCOUNT);
   }
   return cost;
 }

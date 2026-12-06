@@ -38,7 +38,8 @@ test("quota_type accepts numeric strings and does not guess unknown enum values"
     },
   });
 
-  assert.deepEqual(models["string-token"].cost, { input: 0.5, output: 1 });
+  // ratio 0.25 → 挂牌 0.5 / 1，套餐 5 倍 → 实付 0.1 / 0.2
+  assert.deepEqual(models["string-token"].cost, { input: 0.1, output: 0.2 });
   assert.equal(models["string-token"].pricing.type, "per_token");
   assert.equal(models["string-call"].pricing.type, "per_call");
   assert.equal(models["string-call"].pricing.usdPerCall, 0.03);
@@ -115,10 +116,11 @@ test("单位价格精度高于金额精度：极小的 cache_read 不被抹成 0
       { model_name: "cheap", quota_type: 0, model_ratio: 0.000007, completion_ratio: 2, cache_ratio: 0.02 },
     ],
   });
-  assert.equal(models.cheap.cost.input, 0.000014);
-  assert.equal(models.cheap.cost.output, 0.000028);
+  assert.equal(models.cheap.cost.input, 0.0000028);
+  assert.equal(models.cheap.cost.output, 0.0000056);
   // round6 会把 2.8e-7 抹成 0；单价必须保留到更高精度才不丢收费项
-  assert.equal(models.cheap.cost.cache_read, 2.8e-7);
+  // 挂牌 2 * 0.000007 * 0.02 = 2.8e-7，套餐 5 倍 → 5.6e-8；round6 会把它和挂牌一起抹成 0
+  assert.equal(models.cheap.cost.cache_read, 5.6e-8);
   assert.notEqual(models.cheap.cost.cache_read, 0);
 });
 
@@ -126,5 +128,5 @@ test("提高单价精度不改变真实量级的价格（0.59758 这类仍需精
   const models = modelsFromPricing({
     data: [{ model_name: "glm", quota_type: 0, model_ratio: 0.2988, completion_ratio: 3.5, cache_ratio: 0.25 }],
   });
-  assert.deepEqual(models.glm.cost, { input: 0.5976, output: 2.0916, cache_read: 0.1494 });
+  assert.deepEqual(models.glm.cost, { input: 0.5976 / 5, output: 2.0916 / 5, cache_read: 0.1494 / 5 });
 });
