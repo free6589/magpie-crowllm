@@ -8,19 +8,22 @@
 //   group_ratio：/api/pricing 顶层 group_ratio 实测全组为 1（{"free":1,"pro":1}），
 //   换算按 1 计、不再乘组倍率。上游若引入非 1 组倍率，需要按 enable_groups 展开成多条价格。
 //
-//   **套餐折扣**：以上是**挂牌价**，本站卖的是 5 倍套餐（充 $5 到账 $25），
-//   实付 = 挂牌 ÷ PLAN_DISCOUNT。对外报的是实付价 —— 用户想知道的是自己实际花了多少，
-//   报挂牌会让每个模型都贵 5 倍。对账依据（2026-12-06 实测，monitor_crowllm.py 同口径）：
-//     ratio 0.025   → 挂牌 in 0.0500 → 实付 0.0100
-//     ratio 0.0175  → 挂牌 in 0.0350 → 实付 0.0070
-//   crowllm.db 的 input_listed / input_eff 两列就是这个关系，逐行 ratio 一致。
+//   **不要套套餐折扣**：data.model_ratio 已经是官方折后价，直接 ×2 就是官网 /models 上
+//   标的那个数（例如 deepseek-ai/deepseek-v4.1-flash：0.0015 × 2 = $0.003/1M）。
+//   官网同时显示的划线价来自 official_pricing 的同名模型
+//   （official_pricing.model_ratio = 0.15 → 0.3），那是折前原价，**不要用它算价**。
+//   折扣比例逐模型不同（实测 official/data 的比值有 1x、1.2x、2x、5x、100x），
+//   所以任何"统一除以某个常数"的做法都是错的。
+//
+//   历史教训：曾按"充值 $5 到账 $25 = 5 倍套餐"一律 ÷5，结果每个模型都比官网便宜 5 倍；
+//   也曾误用 official_pricing 算价，结果贵 100 倍。对外报的数以官网 /models 为准。
 
 import { finiteNumber } from "./http.mjs";
 
 const USD_PER_M_PER_RATIO = 2;
 const GROUP_RATIO = 1;
-// 套餐 5 倍：充 $5 到账 $25，所以实付 = 挂牌 ÷ 5。
-const PLAN_DISCOUNT = 5;
+// 不再做套餐折算：data.model_ratio 已是官方折后价（见上方口径说明）。
+const PLAN_DISCOUNT = 1;
 
 // 单价精度必须比金额高：这里是 $/1M token，最便宜的模型已到 1.4e-5，缓存价再乘一次
 // cache_ratio（实测最小 2.8e-6，离 1e-6 只有 2.8 倍余量）。用 round6 会把再便宜一档的

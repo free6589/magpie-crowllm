@@ -60,11 +60,11 @@ test("model prices never expose negative ratios or negative per-call prices", ()
   assert.equal(models["blank-ratio"].cost, null);
   assert.equal(models["negative-call"].pricing.usdPerCall, undefined);
 
-  assert.equal(models["negative-cache"].cost.input, 2 / 5);
-  assert.equal(models["negative-cache"].cost.output, 2 / 5);
+  assert.equal(models["negative-cache"].cost.input, 2);
+  assert.equal(models["negative-cache"].cost.output, 2);
   assert.equal("cache_read" in models["negative-cache"].cost, false);
 
-  assert.deepEqual(models.valid.cost, { input: 0.2 / 5, output: 0.4 / 5, cache_read: 0.01 / 5 });
+  assert.deepEqual(models.valid.cost, { input: 0.2, output: 0.4, cache_read: 0.01 });
 });
 
 test("unwrapEnvelope preserves AUTH codes from HTTP 200 business failures", () => {
