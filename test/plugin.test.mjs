@@ -62,10 +62,19 @@ test("工厂返回 hooks：auth.provider 为字符串 id，provider.id 与之相
   assert.equal(typeof hooks.provider.models, "function");
   assert.deepEqual(
     hooks.auth.methods.map((m) => m.type),
-    ["api", "api"],
+    ["api", "api", "api"],
   );
   assert.ok(hooks.auth.methods[0].prompts.some((p) => p.key === "key"));
   assert.ok(hooks.auth.methods[1].prompts.some((p) => p.key === "sessionToken"));
+  // 第三条是「更新凭据（保留账号）」：三个字段全部可选，留空沿用账号里已存的值。
+  // 它是宿主没有「凭据编辑表单」时唯一的就地更新入口，字段集合不能被悄悄改掉。
+  assert.equal(hooks.auth.methods[2].label, "更新凭据（保留账号）");
+  assert.deepEqual(
+    hooks.auth.methods[2].prompts.map((p) => p.key),
+    ["key", "sessionToken", "refreshValue"],
+  );
+  assert.ok(hooks.auth.methods[2].prompts.every((p) => p.optional === true));
+  assert.equal(typeof hooks.auth.methods[2].authorize, "function");
 });
 
 test("loader 返回 { baseURL, apiKey, headers }，baseURL 指向 https://crowllm.com/v1", async () => {

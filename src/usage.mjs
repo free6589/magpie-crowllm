@@ -339,12 +339,22 @@ export async function accountUsage(getAuth, info, { signal, client, providerId, 
     throw new Error(`CrowLLM 余额读数失败：${why}`);
   }
 
+  // 宿主公开到期字段（EXPIRY_KEYS）只认 expiresAt：账号页「有效期」读的就是它。
+  // 账号行上原有的 expiresAt 是登录那一刻写下的会话到期（30 天），套餐到期从来没进过账号，
+  // 于是有效期比真实套餐晚了好几天。这里把读到的套餐 end_time 交出去，让宿主覆盖。
+  // 套餐读不到（没会话令牌、上游报错、订阅里没有 active 套餐）时才退回会话到期：
+  // 那是手上唯一确知的到期，比留一个更早写下的旧值诚实。不接受两者取 min ——
+  // 套餐可读时 min 会把已经过期的套餐到期写回去，那不是「更快到期」，是错。
+  const sessionExpiresAt = auth?.sessionExpiresAt ?? session.sessionExpires;
+  const expiresAt = until ?? sessionExpiresAt;
+
   return {
     balance,
     unit: "USD",
     ...(plan ? { plan } : {}),
     ...(until ? { until } : {}),
     ...(user ? { user } : {}),
+    ...(expiresAt ? { expiresAt } : {}),
     windows,
     ...(plan ? { renew: "CrowLLM 套餐 quota_reset_period=never：到期后剩余额度不重置，需续购。" } : {}),
     ...(errors.length > 0 ? { error: errors.join("；") } : {}),
